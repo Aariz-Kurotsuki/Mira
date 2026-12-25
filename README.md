@@ -10,12 +10,18 @@ fully usable without the live engine.
 
 ## Features
 
-* **Live wallpapers** — four from-scratch ASCII/glyph scenes, colour-matched to the
-  active Mango theme:
+* **Live wallpapers** — seven from-scratch ASCII/glyph scenes, colour-matched to
+  the active Mango theme:
   * `tide` — *Glyph Tide*: a drifting two-tone ASCII wave field
   * `aurora` — *Aurora Curtains*: drifting ribbons of glyph light
   * `stars` — *Star Drift*: parallax stars and shooting stars
   * `pulse` — *Ripple Pulse*: slow rings echoing from the center
+  * `kyoto` — *Torii Dusk*: a vermilion shrine gate, layered mountains, moonlit
+    water reflections, drifting clouds and falling petals
+  * `neon` — *Neon Rain*: a detailed three-depth city skyline with lit windows,
+    neon signs, rooftop beacons, slanted rain and wet-water reflections
+  * `orbit` — *Ringed Giant*: a banded gas giant with tilted rings, ring gaps,
+    a moving storm oval and a small orbiting moon
 * **Animation picker** — the Home screen shows every style as an animated preview card
   at 48x18 cells. Click a card to apply it live; "Stop live" restores the static wallpaper.
 * **Black & white mode** — toggle *Black & white* in the Home header (or pass
@@ -115,7 +121,7 @@ a direct `swaybg` fallback, or `MIRA_DIRECT_WALLPAPER=1`), and `mmsg` for
 src/core/mira.[ch]     core: paths, library scan, palette, config, apply, status
 src/live/live.h        live engine API
 src/live/font.c        original 5x7 glyph bitmaps
-src/live/scene.c       four scenes + theme/mono colour ramps
+src/live/scene.c       seven scenes + theme/mono colour ramps
 src/live/render.c      tile renderer + dirty-cell damage
 src/live/wayland.c     wlr-layer-shell background client
 src/ui/mira_ui.c       GTK3 animation picker + gallery

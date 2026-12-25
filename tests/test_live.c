@@ -35,12 +35,13 @@ static void check_frame(const MiraGrid *g, int *nonempty_out, int *bad_out) {
 }
 
 static void test_scenes_meta(void) {
-    CHECK(mira_live_scene_count() == 4);
+    CHECK(mira_live_scene_count() == 7);
     CHECK(mira_live_scene_info(-1) == NULL);
-    CHECK(mira_live_scene_info(4) == NULL);
+    CHECK(mira_live_scene_info(7) == NULL);
     CHECK(mira_live_scene_info(100) == NULL);
-    const char *ids[4] = { "tide", "aurora", "stars", "pulse" };
-    for (int i = 0; i < 4; i++) {
+    const char *ids[7] = { "tide", "aurora", "stars", "pulse",
+                           "kyoto", "neon", "orbit" };
+    for (int i = 0; i < 7; i++) {
         const MiraSceneInfo *info = mira_live_scene_info(i);
         CHECK(info != NULL);
         if (info) {

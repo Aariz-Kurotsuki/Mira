@@ -12,7 +12,10 @@ static const MiraSceneInfo mira_scenes[] = {
     { "tide",   "Glyph Tide",      "Drifting two-tone ASCII waves" },
     { "aurora", "Aurora Curtains", "Drifting ribbons of glyph light" },
     { "stars",  "Star Drift",      "Parallax stars and shooting stars" },
-    { "pulse",  "Ripple Pulse",    "Slow rings echoing from the center" }
+    { "pulse",  "Ripple Pulse",    "Slow rings echoing from the center" },
+    { "kyoto",  "Torii Dusk",      "Vermilion shrine gate under a moonlit sky" },
+    { "neon",   "Neon Rain",       "Rain drifting over a lit city skyline" },
+    { "orbit",  "Ringed Giant",    "A banded planet and tilted rings in slow orbit" }
 };
 
 #define MIRA_SCENE_COUNT ((int)(sizeof(mira_scenes) / sizeof(mira_scenes[0])))
@@ -209,9 +212,11 @@ typedef struct {
     double *w_sin_r1, *w_cos_r1, *w_sin_r2, *w_cos_r2;
     int w_sw, w_sh, w_c0, w_r0;
     uint32_t *stars;
+    MiraCell *base;      /* static art for detailed scenes */
+    float *cellf1;       /* scene-specific per-cell data */
 } SceneCache;
 
-static SceneCache g_scene_cache[4];
+static SceneCache g_scene_cache[MIRA_LIVE_MAX_SCENES];
 
 static void scene_cache_free(SceneCache *sc) {
     if (!sc) return;
@@ -234,11 +239,16 @@ static void scene_cache_free(SceneCache *sc) {
     free(sc->w_sin_r1); free(sc->w_cos_r1);
     free(sc->w_sin_r2); free(sc->w_cos_r2);
     free(sc->stars);
+    free(sc->base);
+    free(sc->cellf1);
     memset(sc, 0, sizeof(*sc));
 }
 
+static void build_scene_base(int scene, SceneCache *sc, int cols, int rows,
+                             double aspect, uint32_t seed);
+
 static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows, double aspect) {
-    if (scene < 0 || scene >= 4 || cols < 1 || rows < 1 || cols > 4096 || rows > 4096) return NULL;
+    if (scene < 0 || scene >= MIRA_SCENE_COUNT || cols < 1 || rows < 1 || cols > 4096 || rows > 4096) return NULL;
     SceneCache *sc = &g_scene_cache[scene];
     if (sc->valid && sc->cols == cols && sc->rows == rows && sc->seed == seed) return sc;
 
@@ -249,6 +259,8 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
     int need_dist = (scene == 3);
     int need_stars = (scene == 2);
     int need_wave = (scene == 0);
+    int need_base = (scene >= 4);
+    int need_orbit = (scene == 6);
 
     sc->hash = (uint32_t *)malloc(n * sizeof(uint32_t));
     sc->xcol = (double *)malloc(cn * sizeof(double));
@@ -264,6 +276,8 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
     sc->sin_x15 = (double *)malloc(cn * sizeof(double));
     sc->cos_x15 = (double *)malloc(cn * sizeof(double));
     if (need_dist) sc->dist = (double *)malloc(n * sizeof(double));
+    if (need_base) sc->base = (MiraCell *)calloc(n, sizeof(MiraCell));
+    if (need_orbit) sc->cellf1 = (float *)malloc(n * sizeof(float));
     if (need_stars) {
         size_t sn = 3u * (size_t)MIRA_STAR_TILE_H * (size_t)MIRA_STAR_TILE_W;
         sc->stars = (uint32_t *)malloc(sn * sizeof(uint32_t));
@@ -283,6 +297,7 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
         !sc->sin_x31 || !sc->cos_x31 || !sc->sin_x63 || !sc->cos_x63 ||
         !sc->sin_x15 || !sc->cos_x15 ||
         (need_dist && !sc->dist) || (need_stars && !sc->stars) ||
+        (need_base && !sc->base) || (need_orbit && !sc->cellf1) ||
         (need_wave && (!sc->w_sin_x1 || !sc->w_cos_x1 || !sc->w_sin_x2 || !sc->w_cos_x2 ||
                        !sc->w_sin_r1 || !sc->w_cos_r1 || !sc->w_sin_r2 || !sc->w_cos_r2))) {
         scene_cache_free(sc);
@@ -368,6 +383,7 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
             }
         }
     }
+    if (need_base) build_scene_base(scene, sc, cols, rows, aspect, seed);
     sc->cols = cols;
     sc->rows = rows;
     sc->seed = seed;
@@ -735,6 +751,689 @@ static void draw_pulse(const MiraLiveState *st, MiraGrid *g, double aspect) {
     }
 }
 
+
+static void base_set(MiraCell *base, int cols, int rows, int col, int row,
+                     char ch, unsigned char fg) {
+    if (!base || col < 0 || col >= cols || row < 0 || row >= rows) return;
+    MiraCell *c = &base[(size_t)row * (size_t)cols + (size_t)col];
+    c->ch = ch;
+    c->fg = fg;
+}
+
+/* ================================================================== */
+/* Torii Dusk (kyoto)                                                  */
+/* ================================================================== */
+
+#define KYOTO_WATER_Y 0.675
+
+static void build_kyoto_base(SceneCache *sc, int cols, int rows,
+                             double aspect, uint32_t seed) {
+    MiraCell *base = sc->base;
+    const double mx = aspect * 0.27;
+    const double my = 0.175;
+    const double mr = 0.095;
+    const double xg = aspect * 0.58;
+    const double halfw = aspect * 0.21;
+    const double pw = aspect * 0.0105;
+
+    for (int col = 0; col < cols; col++) {
+        double x = sc->xcol[col];
+        double yf = 0.585 + 0.045 * sin(x * 2.2 + 0.4)
+                  + 0.022 * sin(x * 5.7 + 1.1) + 0.008 * sin(x * 13.0);
+        double yn = 0.635 + 0.030 * sin(x * 1.35 + 2.1)
+                  + 0.016 * sin(x * 4.4 + 0.3);
+        for (int row = 0; row < rows; row++) {
+            double y = sc->yrow[row];
+            size_t idx = (size_t)row * (size_t)cols + (size_t)col;
+            uint32_t h = sc->hash[idx];
+            MiraCell *out = &base[idx];
+            double hu = hash_unit(h);
+
+            /* Moon disc and faint halo. */
+            double mdx = x - mx, mdy = y - my;
+            double md2 = mdx * mdx + mdy * mdy;
+            if (md2 < mr * mr) {
+                double q = sqrt(md2) / mr;
+                if (q < 0.34) {
+                    out->ch = '@'; out->fg = 15;
+                } else if (q < 0.62) {
+                    if (hu < 0.20) { out->ch = 'o'; out->fg = 2; }
+                    else { out->ch = 'O'; out->fg = 15; }
+                } else if (q < 0.84) {
+                    if (hu < 0.28) { out->ch = ':'; out->fg = 2; }
+                    else { out->ch = 'o'; out->fg = 13; }
+                } else if (q < 0.97) {
+                    out->ch = '.'; out->fg = hu < 0.5 ? 13 : 3;
+                }
+                continue;
+            } else if (md2 < mr * mr * 1.65 && hu < 0.16) {
+                out->ch = '.'; out->fg = 2;
+                continue;
+            }
+
+            if (y >= KYOTO_WATER_Y) {
+                uint32_t hw = hash_u32((uint32_t)col, (uint32_t)row, seed ^ 0x77u);
+                uint32_t m = hw % 100u;
+                if (m < 14u) {
+                    out->ch = ((hw >> 8) & 1u) ? '~' : '-';
+                    out->fg = 2;
+                } else if (m < 24u) {
+                    out->ch = '.'; out->fg = 1;
+                }
+            } else if (y >= yn) {
+                double crest = y - yn;
+                if (crest < 0.013) { out->ch = '^'; out->fg = 3; }
+                else { out->ch = '#'; out->fg = 2; }
+            } else if (y >= yf) {
+                double crest = y - yf;
+                if (crest < 0.012) { out->ch = '^'; out->fg = 2; }
+                else { out->ch = '#'; out->fg = 1; }
+            }
+
+            /* Vermilion torii gate in front of the ridge line. */
+            if (y > 0.235 && y < KYOTO_WATER_Y) {
+                double adx = fabs(x - xg);
+                int drew = 0;
+                if (adx <= halfw) {
+                    double r = adx / halfw;
+                    double bend = 0.022 * r * r * r;
+                    double ytop = 0.292 - bend;
+                    double ybot = 0.292 + 0.048 - bend;
+                    if (y >= ytop && y <= ybot) {
+                        if (y - ytop < 0.011) { out->ch = '='; out->fg = 10; }
+                        else { out->ch = '#'; out->fg = 11; }
+                        drew = 1;
+                    }
+                }
+                if (!drew && adx <= halfw * 0.80 && y >= 0.368 && y <= 0.399) {
+                    out->ch = '='; out->fg = 11;
+                    if (y < 0.379) out->fg = 10;
+                    drew = 1;
+                }
+                if (!drew && adx <= aspect * 0.016 && y >= 0.318 && y <= 0.370) {
+                    out->ch = '|'; out->fg = 11;
+                    drew = 1;
+                }
+                double t = (y - 0.338) / (KYOTO_WATER_Y - 0.338);
+                if (t < 0.0) t = 0.0;
+                if (t > 1.0) t = 1.0;
+                double pxc = halfw * 0.60 * (0.94 + 0.06 * t);
+                double pww = pw * (0.85 + 0.15 * t);
+                double pdx = fabs(adx - pxc);
+                if (!drew && y >= 0.338 && y <= KYOTO_WATER_Y && pdx <= pww) {
+                    if (pdx > pww * 0.55) { out->ch = '|'; out->fg = 10; }
+                    else { out->ch = '#'; out->fg = 11; }
+                    drew = 1;
+                }
+                if (!drew && y > KYOTO_WATER_Y - 0.018 &&
+                    fabs(adx - halfw * 0.60) <= pww * 1.7) {
+                    out->ch = '='; out->fg = 11;
+                }
+            }
+        }
+    }
+}
+
+static void draw_kyoto(const MiraLiveState *st, MiraGrid *g, double aspect) {
+    const SceneCache *sc = &g_scene_cache[4];
+    if (!sc->base) return;
+    const int cols = g->cols, rows = g->rows;
+    const double t = st->t;
+    const double mx = aspect * 0.27;
+    const double xg = aspect * 0.58;
+    const double halfw = aspect * 0.21;
+    size_t n = (size_t)cols * (size_t)rows;
+    memcpy(g->cur, sc->base, n * sizeof(MiraCell));
+
+    /* Sky stars, only where the base is empty. */
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        if (y >= 0.56) break;
+        size_t basei = (size_t)row * (size_t)cols;
+        for (int col = 0; col < cols; col++) {
+            size_t idx = basei + (size_t)col;
+            if (sc->base[idx].ch != 0) continue;
+            uint32_t h = sc->hash[idx];
+            if ((h % 1000u) >= 4u) continue;
+            double phase = (double)((h >> 10) % 628u) * 0.01;
+            double tw = sin(t * 0.9 + phase);
+            if (tw > -0.2) {
+                put_cell(g, col, row, tw > 0.6 ? '+' : '.', tw > 0.6 ? 3 : 2);
+            }
+        }
+    }
+
+    /* Slow drifting cloud bands (drawn over the moon). */
+    for (int k = 0; k < 3; k++) {
+        double kd = (double)k;
+        double yc = 0.10 + 0.075 * kd + 0.016 * sin(t * 0.08 + kd * 1.7);
+        double th = 0.020 + 0.009 * kd;
+        double drift = t * (0.012 + 0.006 * kd) / aspect;
+        for (int row = 0; row < rows; row++) {
+            double y = sc->yrow[row];
+            if (y >= KYOTO_WATER_Y) break;
+            double dy = y - yc;
+            if (dy < 0.0) dy = -dy;
+            if (dy >= th) continue;
+            double env = 1.0 - dy / th;
+            for (int col = 0; col < cols; col++) {
+                double u = sc->xcol[col] / aspect + drift;
+                double w = 0.62 * sin(MIRA_TAU * (u * 1.4 + kd * 0.31) + kd * 2.1)
+                         + 0.38 * sin(MIRA_TAU * (u * 3.6 - kd * 0.17) + kd * 1.3);
+                if (w * env <= 0.16) continue;
+                uint32_t h = hash_u32((uint32_t)col, (uint32_t)row,
+                                      st->seed ^ (0x900u + (uint32_t)k));
+                if ((h & 3u) >= 2u) continue;
+                char ch = ((h >> 3) & 1u) ? ':' : (((h >> 4) & 1u) ? '.' : '~');
+                put_cell(g, col, row, ch, (h & 7u) == 0u ? 3 : 2);
+            }
+        }
+    }
+
+    /* Gentle water shimmer. */
+    int shift = (int)(t * 4.0);
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        if (y < KYOTO_WATER_Y) continue;
+        for (int col = 0; col < cols; col++) {
+            unsigned ph = (unsigned)(col + row * 7 + shift);
+            if ((ph % 11u) == 0u) {
+                put_cell(g, col, row, ((ph >> 2) & 1u) ? '~' : '-',
+                         ((ph >> 3) & 7u) == 0u ? 3 : 2);
+            }
+        }
+    }
+
+    /* Moon reflection column. */
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        if (y < KYOTO_WATER_Y) continue;
+        double depth = (y - KYOTO_WATER_Y) / (1.0 - KYOTO_WATER_Y);
+        double width = 0.030 + 0.075 * depth;
+        double cxr = mx + 0.034 * sin(t * 1.1 + (double)row * 0.9) * (0.25 + depth);
+        int c0 = (int)((cxr - width) / aspect * (double)cols);
+        int c1 = (int)((cxr + width) / aspect * (double)cols);
+        if (c0 < 0) c0 = 0;
+        if (c1 >= cols) c1 = cols - 1;
+        for (int col = c0; col <= c1; col++) {
+            double x = sc->xcol[col];
+            double off = fabs(x - cxr) / width;
+            double ph = sin(t * 2.3 + (double)row * 1.35 + (double)col * 0.55);
+            if (ph + (1.0 - off) * 0.7 <= 0.25) continue;
+            char ch = ph > 0.55 ? '=' : (ph > 0.1 ? '~' : '-');
+            unsigned char fg = (1.0 - off) < 0.25 ? 13 : 15;
+            if (ph > 0.78) fg = 15;
+            put_cell(g, col, row, ch, fg);
+        }
+    }
+
+    /* Torii reflections under both pillars. */
+    for (int side = -1; side <= 1; side += 2) {
+        double bx = xg + (double)side * halfw * 0.60;
+        for (int row = 0; row < rows; row++) {
+            double y = sc->yrow[row];
+            if (y < KYOTO_WATER_Y) continue;
+            double depth = (y - KYOTO_WATER_Y) / (1.0 - KYOTO_WATER_Y);
+            double width = 0.018 + 0.036 * depth;
+            double cxr = bx + 0.030 * sin(t * 1.4 + (double)row * 1.1) * (0.3 + depth);
+            int c0 = (int)((cxr - width) / aspect * (double)cols);
+            int c1 = (int)((cxr + width) / aspect * (double)cols);
+            if (c0 < 0) c0 = 0;
+            if (c1 >= cols) c1 = cols - 1;
+            for (int col = c0; col <= c1; col++) {
+                if (((col * 3 + row + (int)(t * 8.0)) & 3) != 0) continue;
+                put_cell(g, col, row, ((row + (int)(t * 5.0)) & 1) ? '~' : '|',
+                         depth < 0.45 ? 11 : (depth < 0.75 ? 10 : 2));
+            }
+        }
+    }
+
+    /* Falling petals. */
+    for (int i = 0; i < 44; i++) {
+        uint32_t h1 = hash_u32((uint32_t)i, 11u, st->seed);
+        uint32_t h2 = hash_u32((uint32_t)i, 29u, st->seed);
+        double u1 = hash_unit(h1), u2 = hash_unit(h2);
+        double vx = 0.045 + u1 * 0.055;
+        double vy = 0.055 + u2 * 0.060;
+        double px = hash_unit(hash_u32((uint32_t)i, 3u, st->seed)) * aspect + t * vx;
+        px -= aspect * fast_floor(px / aspect);
+        if (px < 0.0) px += aspect;
+        double py = hash_unit(hash_u32((uint32_t)i, 5u, st->seed)) + t * vy;
+        py -= fast_floor(py);
+        if (py < 0.0) py += 1.0;
+        px += 0.014 * sin(t * 1.8 + (double)i * 1.7);
+        int col = (int)(px / aspect * (double)cols);
+        int row = (int)(py * (double)rows);
+        if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+        static const char pg[4] = { '*', '.', ',', ';' };
+        char ch = pg[i & 3];
+        unsigned char fg = (i % 3 == 0) ? 12 : 7;
+        put_cell(g, col, row, ch, fg);
+    }
+}
+
+/* ================================================================== */
+/* Neon Rain (neon)                                                    */
+/* ================================================================== */
+
+#define NEON_WATER_Y 0.745
+
+static void build_neon_base(SceneCache *sc, int cols, int rows,
+                            double aspect, uint32_t seed) {
+    MiraCell *base = sc->base;
+    (void)aspect;
+    static const double layer_top[3] = { 0.520, 0.445, 0.335 };
+    static const double layer_var[3] = { 0.095, 0.115, 0.135 };
+    static const unsigned char body_fg[3] = { 1, 1, 2 };
+    static const char body_ch[3] = { '#', '#', '#' };
+    const double slice = 0.082;
+
+    /* Faint static sky glow near the horizon (sparse dots). */
+    for (int col = 0; col < cols; col++) {
+        double x = sc->xcol[col];
+        for (int row = 0; row < rows; row++) {
+            double y = sc->yrow[row];
+            if (y >= NEON_WATER_Y) continue;
+            size_t idx = (size_t)row * (size_t)cols + (size_t)col;
+            uint32_t h = sc->hash[idx];
+            if (y > 0.50 && (h % 1000u) < 8u) {
+                base[idx].ch = '.';
+                base[idx].fg = 1;
+            } else if (y < 0.50 && (h % 1000u) < 3u) {
+                base[idx].ch = '.';
+                base[idx].fg = (h & 4u) ? 3 : 2;
+            }
+            (void)x;
+        }
+    }
+
+    for (int layer = 0; layer < 3; layer++) {
+        for (int col = 0; col < cols; col++) {
+            double x = sc->xcol[col];
+            double bx = (x + (double)layer * 0.031) / slice;
+            int bi = (int)fast_floor(bx);
+            double frac = bx - (double)bi;
+            uint32_t bh = hash_u32((uint32_t)(bi + 1000 * layer), (uint32_t)(layer + 17), seed);
+            double top_y = layer_top[layer] + layer_var[layer] * hash_unit(bh);
+            if (layer == 2 && (bh % 7u) == 0u) top_y -= 0.055;
+            int near_left = frac < 0.08;
+            int near_right = frac > 0.92;
+            for (int row = 0; row < rows; row++) {
+                double y = sc->yrow[row];
+                if (y < top_y || y >= NEON_WATER_Y) continue;
+                size_t idx = (size_t)row * (size_t)cols + (size_t)col;
+                MiraCell *out = &base[idx];
+                double ly = (y - top_y);
+                if (ly < 0.016 && !near_left && !near_right) {
+                    /* Roof edge/parapet. */
+                    out->ch = '=';
+                    out->fg = (unsigned char)(body_fg[layer] + (layer == 2 ? 1 : 0));
+                    continue;
+                }
+                /* Rooftop antenna on some buildings. */
+                if (layer == 2 && (bh % 5u) == 0u && frac > 0.45 && frac < 0.55 &&
+                    y >= top_y - 0.065 && y < top_y) {
+                    out->ch = '|';
+                    out->fg = 3;
+                    continue;
+                }
+                if (near_left || near_right) {
+                    out->ch = '|';
+                    out->fg = body_fg[layer];
+                    continue;
+                }
+                out->ch = body_ch[layer];
+                out->fg = body_fg[layer];
+
+                /* Lit windows: a regular grid with seeded occupancy and colour. */
+                if (ly > 0.022 && y < NEON_WATER_Y - 0.012 &&
+                    (col & 1) == 0 && (row & 1) == 0) {
+                    uint32_t wh = hash_u32((uint32_t)col, (uint32_t)row,
+                                           seed ^ (0x51u + (uint32_t)layer * 97u));
+                    uint32_t occ = wh % 100u;
+                    uint32_t limit = layer == 0 ? 34u : (layer == 1 ? 44u : 52u);
+                    if (occ < limit) {
+                        uint32_t c = (wh >> 8) % 100u;
+                        unsigned char fg;
+                        if (c < 32u) fg = 8;       /* warm yellow */
+                        else if (c < 52u) fg = 10; /* orange */
+                        else if (c < 68u) fg = 6;  /* blue */
+                        else if (c < 80u) fg = 5;  /* cyan */
+                        else if (c < 88u) fg = 7;  /* magenta */
+                        else fg = 15;              /* white */
+                        if (layer == 0 && (wh & 32u)) fg = 2;
+                        char ch = (occ < limit / 2u) ? '+' : ((occ < limit - 4u) ? ':' : '*');
+                        out->ch = ch;
+                        out->fg = fg;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Neon sign bars on two near buildings. */
+    for (int s = 0; s < 2; s++) {
+        int bi = s == 0 ? 3 : 9;
+        double x0 = ((double)bi - 0.25) * slice - 0.062;
+        double x1 = x0 + 0.030;
+        double y0 = s == 0 ? 0.40 : 0.48;
+        double y1 = s == 0 ? 0.62 : 0.64;
+        unsigned char fg = s == 0 ? 7 : 4;
+        for (int row = 0; row < rows; row++) {
+            double y = sc->yrow[row];
+            if (y < y0 || y > y1) continue;
+            for (int col = 0; col < cols; col++) {
+                double x = sc->xcol[col];
+                if (x < x0 || x > x1) continue;
+                if (((row + s) & 1) == 0) {
+                    base_set(base, cols, rows, col, row, '=', fg);
+                }
+            }
+        }
+    }
+
+    /* Water base. */
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        if (y < NEON_WATER_Y) continue;
+        size_t basei = (size_t)row * (size_t)cols;
+        for (int col = 0; col < cols; col++) {
+            uint32_t hw = hash_u32((uint32_t)col, (uint32_t)row, seed ^ 0xA5u);
+            uint32_t m = hw % 100u;
+            MiraCell *out = &base[basei + (size_t)col];
+            out->ch = 0; out->fg = 0;
+            if (m < 12u) {
+                out->ch = ((hw >> 8) & 1u) ? '~' : '-';
+                out->fg = 2;
+            } else if (m < 20u) {
+                out->ch = '.'; out->fg = 1;
+            }
+        }
+    }
+}
+
+static void draw_neon(const MiraLiveState *st, MiraGrid *g, double aspect) {
+    const SceneCache *sc = &g_scene_cache[5];
+    if (!sc->base) return;
+    const int cols = g->cols, rows = g->rows;
+    const double t = st->t;
+    size_t n = (size_t)cols * (size_t)rows;
+    memcpy(g->cur, sc->base, n * sizeof(MiraCell));
+
+    /* Animated wet-water reflections. */
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        if (y < NEON_WATER_Y) continue;
+        size_t basei = (size_t)row * (size_t)cols;
+        for (int col = 0; col < cols; col++) {
+            uint32_t tw = hash_u32((uint32_t)col, (uint32_t)row,
+                                   st->seed ^ (uint32_t)(t * 3.0) ^ 0x3C3Cu);
+            if ((tw % 100u) >= 9u) continue;
+            uint32_t c = (tw >> 8) % 100u;
+            unsigned char fg;
+            if (c < 28u) fg = 6;
+            else if (c < 48u) fg = 7;
+            else if (c < 68u) fg = 8;
+            else if (c < 82u) fg = 4;
+            else if (c < 92u) fg = 5;
+            else fg = 15;
+            char ch = ((tw >> 16) & 1u) ? '~' : '-';
+            (void)basei;
+            put_cell(g, col, row, ch, fg);
+        }
+    }
+
+    /* Blinking rooftop beacons. */
+    double blink = sin(t * 2.4);
+    if (blink > 0.15) {
+        for (int s = 0; s < 2; s++) {
+            int col = s == 0 ? (cols * 3) / 4 : (cols * 2) / 5;
+            if (col < 0 || col >= cols) continue;
+            for (int row = 0; row < rows; row++) {
+                double y = sc->yrow[row];
+                if (y >= NEON_WATER_Y) break;
+                const MiraCell *c = &sc->base[(size_t)row * (size_t)cols + (size_t)col];
+                if (c->ch != 0 && c->fg > 0 && c->fg <= 2) {
+                    put_cell(g, col, row, '*', 11);
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Slanted rain streaks in two depths. */
+    int ndrops = (cols * rows) / 210;
+    if (ndrops < 24) ndrops = 24;
+    if (ndrops > 260) ndrops = 260;
+    for (int i = 0; i < ndrops; i++) {
+        uint32_t h1 = hash_u32((uint32_t)i, 71u, st->seed);
+        uint32_t h2 = hash_u32((uint32_t)i, 113u, st->seed);
+        uint32_t h3 = hash_u32((uint32_t)i, 157u, st->seed);
+        int layer = (int)(h3 & 1u);
+        double speed = layer ? 1.05 + hash_unit(h1) * 0.5
+                             : 0.72 + hash_unit(h1) * 0.35;
+        double u = hash_unit(h1);
+        double px = (u * aspect + t * (-0.055 * (layer ? 1.5 : 1.0)));
+        px -= aspect * fast_floor(px / aspect);
+        if (px < 0.0) px += aspect;
+        double py = hash_unit(h2) + t * speed;
+        py -= fast_floor(py);
+        if (py < 0.0) py += 1.0;
+        int col = (int)(px / aspect * (double)cols);
+        int row = (int)(py * (double)rows);
+        if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+        char ch = layer ? '/' : '.';
+        unsigned char fg = layer ? 5 : 6;
+        if (layer == 0 && (h3 & 2u)) fg = 2;
+        put_cell(g, col, row, ch, fg);
+        if (layer && row > 0 && (h3 & 4u)) {
+            put_cell(g, col, row - 1, '.', 2);
+        }
+    }
+}
+
+/* ================================================================== */
+/* Ringed Giant (orbit)                                                */
+/* ================================================================== */
+
+#define ORBIT_TILT (-0.32)
+
+static void build_orbit_base(SceneCache *sc, int cols, int rows,
+                             double aspect, uint32_t seed) {
+    MiraCell *base = sc->base;
+    float *rn_arr = sc->cellf1;
+    if (!base || !rn_arr) return;
+    const double cx = aspect * 0.50, cy = 0.50;
+    const double R = 0.255;
+    const double ring_a = 0.455, ring_b = 0.112;
+    const double ct = cos(ORBIT_TILT), stl = sin(ORBIT_TILT);
+    const double lx = -0.54, ly = -0.42, lz = 0.73;
+    static const char ramp[9] = { '.', ':', '-', '=', '+', '*', '#', '%', '@' };
+
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        double dy = y - cy;
+        size_t basei = (size_t)row * (size_t)cols;
+        for (int col = 0; col < cols; col++) {
+            size_t idx = basei + (size_t)col;
+            double x = sc->xcol[col];
+            double dx = x - cx;
+            uint32_t h = sc->hash[idx];
+            double hu = hash_unit(h);
+
+            double u = dx * ct + dy * stl;
+            double v = -dx * stl + dy * ct;
+            double rn = 2.0;
+            if (u <= ring_a * 1.03 && u >= -ring_a * 1.03 &&
+                v <= ring_b * 1.03 && v >= -ring_b * 1.03) {
+                rn = sqrt((u * u) / (ring_a * ring_a) + (v * v) / (ring_b * ring_b));
+            }
+            rn_arr[idx] = (float)rn;
+
+            double rr = dx * dx + dy * dy;
+            if (rr < R * R) {
+                double nz = sqrt(R * R - rr) / R;
+                double nx = dx / R, ny = dy / R;
+                double diff = nx * lx + ny * ly + nz * lz;
+                if (diff < 0.0) diff = 0.0;
+                double lat = ny + 0.10 * nx * nx;
+                double band = 0.5 + 0.5 * sin(lat * 21.0 + 0.7 * sin(lat * 8.0));
+                double fine = 0.5 + 0.5 * sin(lat * 67.0 + 1.3);
+                double bright = (0.14 + 0.86 * diff) * (0.66 + 0.34 * band)
+                              + 0.06 * (fine - 0.5);
+                if (bright < 0.03) {
+                    if (rr > R * R * 0.81) { base[idx].ch = '.'; base[idx].fg = 1; }
+                    continue;
+                }
+                double qv = bright * 7.4 + hu * 1.0;
+                int tier = (int)qv;
+                if (tier < 1) tier = 1;
+                if (tier > 8) tier = 8;
+                unsigned char fg;
+                if (tier <= 2) fg = 2;
+                else if (tier <= 4) fg = 3;
+                else if (tier <= 5) fg = 8;
+                else if (tier == 6) fg = 10;
+                else if (tier == 7) fg = 13;
+                else fg = 15;
+                base[idx].ch = ramp[tier];
+                base[idx].fg = fg;
+                continue;
+            }
+
+            /* Sparse static star field, varied by the scene seed. */
+            uint32_t hs = h ^ (seed * 2654435761u);
+            if ((hs % 1000u) < 3u) {
+                base[idx].ch = '.';
+                base[idx].fg = (hs & 4u) ? 3 : 2;
+            }
+        }
+    }
+}
+
+static void draw_orbit(const MiraLiveState *st, MiraGrid *g, double aspect) {
+    const SceneCache *sc = &g_scene_cache[6];
+    if (!sc->base || !sc->cellf1) return;
+    const int cols = g->cols, rows = g->rows;
+    const double t = st->t;
+    size_t n = (size_t)cols * (size_t)rows;
+    memcpy(g->cur, sc->base, n * sizeof(MiraCell));
+
+    const double cx = aspect * 0.50, cy = 0.50;
+    const double R = 0.255;
+    const double ct = cos(ORBIT_TILT), stl = sin(ORBIT_TILT);
+
+    /* Animated ring shimmer and twinkling stars. */
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        double dy = y - cy;
+        size_t basei = (size_t)row * (size_t)cols;
+        for (int col = 0; col < cols; col++) {
+            size_t idx = basei + (size_t)col;
+            double rn = (double)sc->cellf1[idx];
+            if (rn > 0.66 && rn < 1.02) {
+                double x = sc->xcol[col];
+                double dx = x - cx;
+                double v = -dx * stl + dy * ct;
+                double rr = dx * dx + dy * dy;
+                if (!(v <= 0.0 && rr < R * R)) {
+                    double dens = 0.0;
+                    if (rn < 0.80) dens = 0.85;
+                    else if (rn < 0.85) dens = 0.18; /* Cassini gap */
+                    else if (rn < 0.97) dens = 0.72;
+                    else if (rn < 1.00) dens = 0.30;
+                    if (dens > 0.0) {
+                        double hu = hash_unit(sc->hash[idx]);
+                        double grain = 0.5 + 0.5 * sin(rn * 160.0 + hu * 3.0);
+                        double shimmer = 0.5 + 0.5 * sin(t * 0.7 + rn * 30.0 + dx * 2.0);
+                        double alpha = dens * (0.55 + 0.30 * grain + 0.15 * shimmer);
+                        if (alpha >= 0.18 && hu <= alpha * 1.55) {
+                            char ch;
+                            unsigned char fg;
+                            if (alpha > 0.72) { ch = '='; fg = 12; }
+                            else if (alpha > 0.52) { ch = '~'; fg = 3; }
+                            else if (alpha > 0.34) { ch = '-'; fg = 2; }
+                            else { ch = '.'; fg = 2; }
+                            if (v > 0.0 && shimmer > 0.75 && alpha > 0.45) fg = 15;
+                            put_cell(g, col, row, ch, fg);
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (sc->base[idx].ch == '.' && sc->base[idx].fg >= 2) {
+                uint32_t h = sc->hash[idx];
+                double phase = (double)((h >> 8) % 628u) * 0.01;
+                double tw = sin(t * 0.8 + phase);
+                if (tw > 0.35) put_cell(g, col, row, '+', (h & 4u) ? 3 : 2);
+                if ((h % 6000u) == 0u && tw > 0.1) put_cell(g, col, row, '*', 13);
+            }
+        }
+    }
+
+    /* Slow-moving storm oval on the planet. */
+    double sx = 0.18 + 0.10 * sin(t * 0.11);
+    double scx = cx + R * sx;
+    double scy = cy + R * 0.24;
+    double srx = R * 0.26, sry = R * 0.11;
+    int r0 = (int)((scy - sry) * (double)rows);
+    int r1 = (int)((scy + sry) * (double)rows) + 1;
+    int c0 = (int)((scx - srx) / aspect * (double)cols);
+    int c1 = (int)((scx + srx) / aspect * (double)cols) + 1;
+    if (r0 < 0) r0 = 0;
+    if (c0 < 0) c0 = 0;
+    if (r1 >= rows) r1 = rows - 1;
+    if (c1 >= cols) c1 = cols - 1;
+    for (int row = r0; row <= r1; row++) {
+        double y = sc->yrow[row];
+        for (int col = c0; col <= c1; col++) {
+            double x = sc->xcol[col];
+            double dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy >= R * R) continue;
+            double nx = dx / R, ny = dy / R;
+            double sdx = nx - sx, sdy = ny - 0.24;
+            double storm = sdx * sdx * 3.2 + sdy * sdy * 14.0;
+            if (storm >= 1.0) continue;
+            double q = 1.0 - storm;
+            if (q > 0.58) put_cell(g, col, row, '@', 15);
+            else if (q > 0.30) put_cell(g, col, row, '#', 13);
+            else put_cell(g, col, row, '*', 10);
+        }
+    }
+
+    /* One small moon on a slow orbit. */
+    double ma = t * 0.22 + 1.1;
+    double mox = cx + cos(ma) * aspect * 0.36;
+    double moy = cy + sin(ma) * 0.20;
+    double mr = 0.030;
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        double dy = y - moy;
+        if (dy < -mr || dy > mr) continue;
+        for (int col = 0; col < cols; col++) {
+            double x = sc->xcol[col];
+            double dx = x - mox;
+            double d2 = dx * dx + dy * dy;
+            if (d2 >= mr * mr) continue;
+            double q = sqrt(d2) / mr;
+            if (q < 0.55) put_cell(g, col, row, '@', 15);
+            else if (q < 0.82) put_cell(g, col, row, 'O', 13);
+            else put_cell(g, col, row, '.', 2);
+        }
+    }
+}
+
+static void build_scene_base(int scene, SceneCache *sc, int cols, int rows,
+                             double aspect, uint32_t seed) {
+    if (!sc || !sc->base) return;
+    switch (scene) {
+    case 4: build_kyoto_base(sc, cols, rows, aspect, seed); break;
+    case 5: build_neon_base(sc, cols, rows, aspect, seed); break;
+    case 6: build_orbit_base(sc, cols, rows, aspect, seed); break;
+    default: break;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
@@ -793,6 +1492,9 @@ void mira_live_draw(const MiraLiveState *st, MiraGrid *grid) {
     case 1: draw_aurora(st, grid, aspect); break;
     case 2: draw_stars(st, grid, aspect); break;
     case 3: draw_pulse(st, grid, aspect); break;
+    case 4: draw_kyoto(st, grid, aspect); break;
+    case 5: draw_neon(st, grid, aspect); break;
+    case 6: draw_orbit(st, grid, aspect); break;
     default: break;
     }
 }

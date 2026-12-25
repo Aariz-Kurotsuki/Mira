@@ -5,7 +5,7 @@ Mira (`atlas-bg`) is split into three small layers that never block each other:
 | Layer | Files | Responsibility |
 | --- | --- | --- |
 | Core | `src/core/mira.[ch]` | Paths, atomic file I/O, wallpaper library scan, palette parsing, config, static apply, live-process tracking, status JSON. POSIX + libc only. Small-file reads also handle size-0 pseudo-files such as `/proc/<pid>/cmdline` with a bounded read. |
-| Live engine | `src/live/*` | Glyph font, four animation scenes, cell grid, tile renderer, Wayland layer-shell background client. libc + libm + wayland-client only. |
+| Live engine | `src/live/*` | Glyph font, seven animation scenes, cell grid, tile renderer, Wayland layer-shell background client. libc + libm + wayland-client only. |
 | UI | `src/ui/mira_ui.c` | GTK3 animation picker with live previews + static wallpaper gallery. Falls back to `mira_ui_stub.c` when GTK3 is unavailable at build time. |
 
 ## Live pipeline

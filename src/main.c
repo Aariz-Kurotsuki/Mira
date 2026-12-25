@@ -19,7 +19,8 @@ static void print_help(void) {
            "  (no options)          Open the Mira live-wallpaper menu\n"
            "  --ui                  Open the Mira window explicitly\n"
            "  --live                Run the live wallpaper on the background layer\n"
-           "  --scene <id>          Animation for --live / --once (tide, aurora, stars, pulse)\n"
+           "  --scene <id>          Animation for --live / --once\n"
+           "                        (tide, aurora, stars, pulse, kyoto, neon, orbit)\n"
            "  --fps <n>             Live frame rate, 1..60 (default 24)\n"
            "  --scheme <auto|mono>  Theme colours (auto) or black & white (mono)\n"
            "  --mono                Shorthand for --scheme mono\n"
@@ -276,7 +277,7 @@ int main(int argc, char **argv) {
             want_stop_live = 1;
         } else if (strcmp(a, "--scene") == 0) {
             if (i + 1 >= argc) {
-                fprintf(stderr, "atlas-bg: --scene needs an id (tide, aurora, stars, pulse)\n");
+                fprintf(stderr, "atlas-bg: --scene needs an id (tide, aurora, stars, pulse, kyoto, neon, orbit)\n");
                 return 2;
             }
             scene_id = argv[++i];
