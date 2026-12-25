@@ -87,7 +87,6 @@ void mira_live_colors_from_palette(const MiraPalette *p, MiraLiveColors *out) {
     const uint32_t bg_def = 0x0b0f19u;
     uint32_t bg = p ? parse_or(p->background, bg_def) : bg_def;
 
-    uint32_t muted = p ? parse_or(p->muted, 0x6b7a99u) : 0x6b7a99u;
     uint32_t fg = p ? parse_or(p->foreground, 0xe6edf7u) : 0xe6edf7u;
     uint32_t accent = p ? parse_or(p->accent, 0x6ea8ffu) : 0x6ea8ffu;
     uint32_t cyan = p ? parse_or(p->cyan, 0x5ee1e6u) : 0x5ee1e6u;
@@ -98,9 +97,12 @@ void mira_live_colors_from_palette(const MiraPalette *p, MiraLiveColors *out) {
     uint32_t orange = p ? parse_or(p->orange, 0xffab70u) : 0xffab70u;
     uint32_t red = p ? parse_or(p->red, 0xff6b81u) : 0xff6b81u;
 
-    out->colors[0] = bg;
-    out->colors[1] = mix_rgb(bg, muted, 0.55);
-    out->colors[2] = muted;
+    /* Pure black backdrop and deep hue-tinted shadow steps keep dark areas
+     * black/deep instead of washed-out theme background grey. */
+    (void)bg;
+    out->colors[0] = 0x000000u;
+    out->colors[1] = mix_rgb(0x000000u, blue, 0.26);
+    out->colors[2] = mix_rgb(0x000000u, blue, 0.50);
     out->colors[3] = fg;
     out->colors[4] = accent;
     out->colors[5] = cyan;
@@ -134,7 +136,7 @@ void mira_live_colors_mono(uint32_t bg, uint32_t fg, MiraLiveColors *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     out->ncolors = MIRA_LIVE_MAX_COLORS;
-    uint32_t bg_l = bg ? rgb_luma(bg & 0xffffffu) : 7u;
+    uint32_t bg_l = bg ? rgb_luma(bg & 0xffffffu) : 0u;
     uint32_t fg_l = fg ? rgb_luma(fg & 0xffffffu) : 255u;
     if (bg_l > 28u) bg_l = 28u;
     if (fg_l < 232u) fg_l = 232u;
@@ -1371,33 +1373,42 @@ static void draw_orbit(const MiraLiveState *st, MiraGrid *g, double aspect) {
         }
     }
 
-    /* Slow-moving storm oval on the planet. */
-    double sx = 0.18 + 0.10 * sin(t * 0.11);
-    double scx = cx + R * sx;
-    double scy = cy + R * 0.24;
-    double srx = R * 0.26, sry = R * 0.11;
-    int r0 = (int)((scy - sry) * (double)rows);
-    int r1 = (int)((scy + sry) * (double)rows) + 1;
-    int c0 = (int)((scx - srx) / aspect * (double)cols);
-    int c1 = (int)((scx + srx) / aspect * (double)cols) + 1;
+    /* Slow-moving storm oval on the planet: soft, textured swirl that lets the
+     * planet bands show through instead of pasting a solid blob over them. */
+    double snx = 0.10 + 0.07 * sin(t * 0.11);
+    double sny = 0.15;
+    double srx = 0.25, sry = 0.10;
+    double scx = cx + R * snx;
+    double scy = cy + R * sny;
+    int r0 = (int)((scy - R * sry) * (double)rows) - 1;
+    int r1 = (int)((scy + R * sry) * (double)rows) + 1;
+    int c0 = (int)((scx - R * srx) / aspect * (double)cols) - 1;
+    int c1 = (int)((scx + R * srx) / aspect * (double)cols) + 1;
     if (r0 < 0) r0 = 0;
     if (c0 < 0) c0 = 0;
     if (r1 >= rows) r1 = rows - 1;
     if (c1 >= cols) c1 = cols - 1;
     for (int row = r0; row <= r1; row++) {
         double y = sc->yrow[row];
+        double dy = y - cy;
+        size_t basei = (size_t)row * (size_t)cols;
         for (int col = c0; col <= c1; col++) {
             double x = sc->xcol[col];
-            double dx = x - cx, dy = y - cy;
+            double dx = x - cx;
             if (dx * dx + dy * dy >= R * R) continue;
             double nx = dx / R, ny = dy / R;
-            double sdx = nx - sx, sdy = ny - 0.24;
-            double storm = sdx * sdx * 3.2 + sdy * sdy * 14.0;
+            double ex = (nx - snx) / srx, ey = (ny - sny) / sry;
+            double storm = ex * ex + ey * ey;
             if (storm >= 1.0) continue;
+            size_t idx = basei + (size_t)col;
+            if ((sc->hash[idx] & 3u) == 0u) continue;
             double q = 1.0 - storm;
-            if (q > 0.58) put_cell(g, col, row, '@', 15);
-            else if (q > 0.30) put_cell(g, col, row, '#', 13);
-            else put_cell(g, col, row, '*', 10);
+            double arm = 0.82 + 0.18 * sin(ex * 2.6 + ey * 2.2 + t * 0.3);
+            double v = q * arm;
+            if (v > 0.72) put_cell(g, col, row, '%', 11);
+            else if (v > 0.45) put_cell(g, col, row, '#', 10);
+            else if (v > 0.22) put_cell(g, col, row, '*', 10);
+            else put_cell(g, col, row, '~', 8);
         }
     }
 

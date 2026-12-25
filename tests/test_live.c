@@ -89,7 +89,9 @@ static void test_colors(void) {
     memset(&def, 0xAA, sizeof(def));
     mira_live_colors_default(&def);
     CHECK(def.ncolors == 16);
-    CHECK(def.colors[0] == 0x0b0f19u);
+    CHECK(def.colors[0] == 0x000000u);
+    CHECK(def.colors[1] != def.colors[2]);
+    CHECK(def.colors[2] != def.colors[0]);
     CHECK(def.colors[15] == 0xf5f7fau);
     for (int i = 0; i < 16; i++) CHECK((def.colors[i] & ~0xFFFFFFu) == 0);
 
@@ -117,12 +119,12 @@ static void test_colors(void) {
     MiraLiveColors custom;
     mira_live_colors_from_palette(&pal, &custom);
     CHECK(custom.ncolors == 16);
-    CHECK(custom.colors[0] == 0x112233u);
+    CHECK(custom.colors[0] == 0x000000u);
     CHECK(custom.colors[3] == 0xaabbccu);
     CHECK(custom.colors[5] == def.colors[5]);
     pal.background = bg_bad;
     mira_live_colors_from_palette(&pal, &custom);
-    CHECK(custom.colors[0] == 0x0b0f19u);
+    CHECK(custom.colors[0] == 0x000000u);
 }
 
 static void test_scheme(void) {
@@ -133,7 +135,8 @@ static void test_scheme(void) {
     CHECK(mono.ncolors == 16);
     uint32_t bg_l = mono.colors[0] & 0xffu;
     uint32_t fg_l = mono.colors[15] & 0xffu;
-    CHECK(bg_l <= 28u);
+    CHECK(bg_l == 0u);
+    CHECK(mono.colors[0] == 0x000000u);
     CHECK(fg_l >= 232u);
     int gray_ok = 1, asc_ok = 1;
     for (int i = 0; i < 16; i++) {
