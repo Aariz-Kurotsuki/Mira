@@ -183,6 +183,147 @@ static double hash_unit(uint32_t h) {
     return (double)(h >> 8) * (1.0 / 16777216.0);
 }
 
+/* Floor without a libm call for the moderate range used by the scenes. */
+static double fast_floor(double v) {
+    double f = (double)(long long)v;
+    return f > v ? f - 1.0 : f;
+}
+
+#define MIRA_STAR_TILE_W 512
+#define MIRA_STAR_TILE_H 128
+
+typedef struct {
+    int valid;
+    int cols, rows;
+    uint32_t seed;
+    double aspect;
+    uint32_t *hash;
+    double *dist;
+    double *xcol, *yrow;
+    double *sin_x7, *cos_x7;
+    double *sin_x20, *cos_x20;
+    double *sin_x31, *cos_x31;
+    double *sin_x63, *cos_x63;
+    double *sin_x15, *cos_x15;
+    uint32_t *stars;
+} SceneCache;
+
+static SceneCache g_scene_cache[4];
+
+static void scene_cache_free(SceneCache *sc) {
+    if (!sc) return;
+    free(sc->hash);
+    free(sc->dist);
+    free(sc->xcol);
+    free(sc->yrow);
+    free(sc->sin_x7);
+    free(sc->cos_x7);
+    free(sc->sin_x20);
+    free(sc->cos_x20);
+    free(sc->sin_x31);
+    free(sc->cos_x31);
+    free(sc->sin_x63);
+    free(sc->cos_x63);
+    free(sc->sin_x15);
+    free(sc->cos_x15);
+    free(sc->stars);
+    memset(sc, 0, sizeof(*sc));
+}
+
+static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows, double aspect) {
+    if (scene < 0 || scene >= 4 || cols < 1 || rows < 1 || cols > 4096 || rows > 4096) return NULL;
+    SceneCache *sc = &g_scene_cache[scene];
+    if (sc->valid && sc->cols == cols && sc->rows == rows && sc->seed == seed) return sc;
+
+    scene_cache_free(sc);
+    size_t n = (size_t)cols * (size_t)rows;
+    size_t cn = (size_t)cols;
+    size_t rn = (size_t)rows;
+    int need_dist = (scene == 0 || scene == 3);
+    int need_stars = (scene == 2);
+
+    sc->hash = (uint32_t *)malloc(n * sizeof(uint32_t));
+    sc->xcol = (double *)malloc(cn * sizeof(double));
+    sc->yrow = (double *)malloc(rn * sizeof(double));
+    sc->sin_x7 = (double *)malloc(cn * sizeof(double));
+    sc->cos_x7 = (double *)malloc(cn * sizeof(double));
+    sc->sin_x20 = (double *)malloc(cn * sizeof(double));
+    sc->cos_x20 = (double *)malloc(cn * sizeof(double));
+    sc->sin_x31 = (double *)malloc(cn * sizeof(double));
+    sc->cos_x31 = (double *)malloc(cn * sizeof(double));
+    sc->sin_x63 = (double *)malloc(cn * sizeof(double));
+    sc->cos_x63 = (double *)malloc(cn * sizeof(double));
+    sc->sin_x15 = (double *)malloc(cn * sizeof(double));
+    sc->cos_x15 = (double *)malloc(cn * sizeof(double));
+    if (need_dist) sc->dist = (double *)malloc(n * sizeof(double));
+    if (need_stars) {
+        size_t sn = 3u * (size_t)MIRA_STAR_TILE_H * (size_t)MIRA_STAR_TILE_W;
+        sc->stars = (uint32_t *)malloc(sn * sizeof(uint32_t));
+    }
+    if (!sc->hash || !sc->xcol || !sc->yrow ||
+        !sc->sin_x7 || !sc->cos_x7 || !sc->sin_x20 || !sc->cos_x20 ||
+        !sc->sin_x31 || !sc->cos_x31 || !sc->sin_x63 || !sc->cos_x63 ||
+        !sc->sin_x15 || !sc->cos_x15 ||
+        (need_dist && !sc->dist) || (need_stars && !sc->stars)) {
+        scene_cache_free(sc);
+        return NULL;
+    }
+
+    for (int col = 0; col < cols; col++) {
+        double x = ((double)col + 0.5) / (double)cols * aspect;
+        sc->xcol[col] = x;
+        sc->sin_x7[col] = sin(x * 7.0);
+        sc->cos_x7[col] = cos(x * 7.0);
+        sc->sin_x20[col] = sin(x * 20.0);
+        sc->cos_x20[col] = cos(x * 20.0);
+        sc->sin_x31[col] = sin(x * 3.1);
+        sc->cos_x31[col] = cos(x * 3.1);
+        sc->sin_x63[col] = sin(x * 6.3);
+        sc->cos_x63[col] = cos(x * 6.3);
+        sc->sin_x15[col] = sin(x * 1.5);
+        sc->cos_x15[col] = cos(x * 1.5);
+    }
+    for (int row = 0; row < rows; row++) {
+        sc->yrow[row] = ((double)row + 0.5) / (double)rows;
+    }
+    double moon_x = aspect * 0.78;
+    double moon_y = 0.19;
+    double pcx = aspect * 0.5;
+    double pcy = 0.5;
+    for (int row = 0; row < rows; row++) {
+        double y = sc->yrow[row];
+        size_t base = (size_t)row * (size_t)cols;
+        for (int col = 0; col < cols; col++) {
+            size_t idx = base + (size_t)col;
+            sc->hash[idx] = hash_u32((uint32_t)col, (uint32_t)row, seed);
+            if (need_dist) {
+                double x = sc->xcol[col];
+                double dx = x - (scene == 0 ? moon_x : pcx);
+                double dy = y - (scene == 0 ? moon_y : pcy);
+                sc->dist[idx] = sqrt(dx * dx + dy * dy);
+            }
+        }
+    }
+    if (need_stars) {
+        for (int layer = 0; layer < 3; layer++) {
+            uint32_t lseed = seed + 0x9e37u * (uint32_t)(layer + 1);
+            for (int ty = 0; ty < MIRA_STAR_TILE_H; ty++) {
+                uint32_t *rowp = sc->stars +
+                    ((size_t)layer * (size_t)MIRA_STAR_TILE_H + (size_t)ty) * (size_t)MIRA_STAR_TILE_W;
+                for (int tx = 0; tx < MIRA_STAR_TILE_W; tx++) {
+                    rowp[tx] = hash_u32((uint32_t)tx, (uint32_t)ty, lseed);
+                }
+            }
+        }
+    }
+    sc->cols = cols;
+    sc->rows = rows;
+    sc->seed = seed;
+    sc->aspect = aspect;
+    sc->valid = 1;
+    return sc;
+}
+
 static void put_cell(MiraGrid *g, int col, int row, char ch, unsigned char fg) {
     MiraCell *c = &g->cur[row * g->cols + col];
     c->ch = ch;
@@ -199,29 +340,35 @@ static void draw_tide(const MiraLiveState *st, MiraGrid *g, double aspect) {
     const double t = st->t;
     const double horizon = 0.42;
     const double moon_x = aspect * 0.78;
-    const double moon_y = 0.19;
     const double moon_r = 0.11;
     static const char sky_star_set[] = ".+'`";
+    const SceneCache *sc = &g_scene_cache[0];
+    const uint32_t *hash = sc->hash;
+    const double *dist = sc->dist;
+    const double *xcol = sc->xcol;
+    const double *yrow = sc->yrow;
+    const double *sx31 = sc->sin_x31, *cx31 = sc->cos_x31;
+    const double *sx63 = sc->sin_x63, *cx63 = sc->cos_x63;
+    const double *sx15 = sc->sin_x15, *cx15 = sc->cos_x15;
 
     for (int row = 0; row < rows; row++) {
-        double y = ((double)row + 0.5) / (double)rows;
-        for (int col = 0; col < cols; col++) {
-            double x = ((double)col + 0.5) / (double)cols * aspect;
-            uint32_t h = hash_u32((uint32_t)col, (uint32_t)row, st->seed);
-            double dith = hash_unit(h);
+        double y = yrow[row];
+        size_t base = (size_t)row * (size_t)cols;
+        if (y < horizon) {
+            for (int col = 0; col < cols; col++) {
+                size_t idx = base + (size_t)col;
+                uint32_t h = hash[idx];
+                double dv = dist[idx];
+                double dith = hash_unit(h);
 
-            if (y < horizon) {
-                double dx = x - moon_x;
-                double dy = y - moon_y;
-                double dist = sqrt(dx * dx + dy * dy);
-                if (dist <= moon_r) {
-                    if (dist < moon_r * 0.45) put_cell(g, col, row, '@', 15);
-                    else if (dist < moon_r * 0.80) put_cell(g, col, row, '@', 13);
+                if (dv <= moon_r) {
+                    if (dv < moon_r * 0.45) put_cell(g, col, row, '@', 15);
+                    else if (dv < moon_r * 0.80) put_cell(g, col, row, '@', 13);
                     else put_cell(g, col, row, '%', 13);
                     continue;
                 }
-                if (dist <= moon_r * 1.9) {
-                    double edge = 1.0 - (dist - moon_r) / (moon_r * 0.9);
+                if (dv <= moon_r * 1.9) {
+                    double edge = 1.0 - (dv - moon_r) / (moon_r * 0.9);
                     double phase = (double)((h >> 16) % 628u) * 0.01;
                     double tw = 0.5 + 0.5 * sin(t * 1.1 + phase);
                     if (dith < 0.38 * edge * (0.4 + 0.6 * tw)) {
@@ -239,22 +386,36 @@ static void draw_tide(const MiraLiveState *st, MiraGrid *g, double aspect) {
                         put_cell(g, col, row, ch, fg);
                     }
                 }
-                continue;
             }
+            continue;
+        }
 
-            double depth = (y - horizon) / (1.0 - horizon);
-            if (depth > 1.0) depth = 1.0;
-            double wave = sin(x * 3.1 + t * 0.9 + y * 17.0)
-                        + 0.6 * sin(x * 6.3 - t * 1.35 + y * 29.0)
-                        + 0.4 * sin(x * 1.5 + t * 0.55 - y * 8.0);
+        double depth = (y - horizon) / (1.0 - horizon);
+        if (depth > 1.0) depth = 1.0;
+        double a1 = t * 0.9 + y * 17.0;
+        double a2 = -t * 1.35 + y * 29.0;
+        double a3 = t * 0.55 - y * 8.0;
+        double s1 = sin(a1), c1 = cos(a1);
+        double s2 = sin(a2), c2 = cos(a2);
+        double s3 = sin(a3), c3 = cos(a3);
+        double wob = 0.035 * sin(y * 24.0 - t * 1.7);
+        double halfw = moon_r * (0.62 + 0.16 * sin(t * 1.25 + y * 16.0));
+        double refl_t = t * 2.1 + y * 42.0;
+
+        for (int col = 0; col < cols; col++) {
+            size_t idx = base + (size_t)col;
+            uint32_t h = hash[idx];
+            double dith = hash_unit(h);
+            double x = xcol[col];
+            double wave = (sx31[col] * c1 + cx31[col] * s1)
+                        + 0.6 * (sx63[col] * c2 + cx63[col] * s2)
+                        + 0.4 * (sx15[col] * c3 + cx15[col] * s3);
 
             /* Shimmering moon reflection below the moon. */
-            double wob = 0.035 * sin(y * 24.0 - t * 1.7);
-            double halfw = moon_r * (0.62 + 0.16 * sin(t * 1.25 + y * 16.0));
             double rdx = fabs(x - (moon_x + wob));
             if (rdx < halfw) {
                 double phase = (double)((h >> 6) % 100u) * 0.07;
-                double shim = sin(t * 2.1 + y * 42.0 + phase);
+                double shim = sin(refl_t + phase);
                 double p = (1.0 - rdx / halfw) * 0.9 + 0.25;
                 if (shim > -0.15 && dith < p) {
                     char ch = '-';
@@ -300,6 +461,12 @@ static void draw_aurora(const MiraLiveState *st, MiraGrid *g, double aspect) {
         { 2, 9, 9, 13, 15 },
         { 2, 7, 7, 14, 15 }
     };
+    const SceneCache *sc = &g_scene_cache[1];
+    const uint32_t *hash = sc->hash;
+    const double *xcol = sc->xcol;
+    const double *yrow = sc->yrow;
+    const double *sx7 = sc->sin_x7, *cx7 = sc->cos_x7;
+    const double *sx20 = sc->sin_x20, *cx20 = sc->cos_x20;
     double cx[3];
     for (int k = 0; k < 3; k++) {
         double kd = (double)k;
@@ -307,11 +474,13 @@ static void draw_aurora(const MiraLiveState *st, MiraGrid *g, double aspect) {
               + aspect * 0.075 * sin(t * 0.19 + kd * 2.1)
               + 0.04 * sin(t * 0.47 + kd * 1.3);
     }
+    double wave_s = sin(t * 0.6);
+    double wave_c = cos(t * 0.6);
 
     for (int row = 0; row < rows; row++) {
-        double y = ((double)row + 0.5) / (double)rows;
+        double y = yrow[row];
         /* Row-constant ribbon parameters (keeps the per-cell math to one sin). */
-        double sway[3], halfw[3], drop[3], shimmer[3], fold_phase[3];
+        double sway[3], halfw[3], drop[3], shimmer[3], fold_s[3], fold_c[3];
         for (int k = 0; k < 3; k++) {
             double kd = (double)k;
             sway[k] = cx[k]
@@ -320,13 +489,17 @@ static void draw_aurora(const MiraLiveState *st, MiraGrid *g, double aspect) {
             halfw[k] = 0.085 + 0.03 * sin(t * 0.21 + kd * 1.7) + 0.05 * y;
             drop[k] = 0.58 + 0.27 * sin(t * 0.16 + kd * 2.3);
             shimmer[k] = 0.84 + 0.16 * sin(t * 1.9 + y * 17.0 + kd * 1.3);
-            fold_phase[k] = t * 1.15 + kd * 1.7 + 1.4 * sin(y * 5.0 + t * 0.4);
+            double fold_phase = t * 1.15 + kd * 1.7 + 1.4 * sin(y * 5.0 + t * 0.4);
+            fold_s[k] = sin(fold_phase);
+            fold_c[k] = cos(fold_phase);
         }
+        size_t base = (size_t)row * (size_t)cols;
         for (int col = 0; col < cols; col++) {
-            double x = ((double)col + 0.5) / (double)cols * aspect;
-            uint32_t h = hash_u32((uint32_t)col, (uint32_t)row, st->seed);
+            size_t idx = base + (size_t)col;
+            uint32_t h = hash[idx];
             double dith = hash_unit(h);
-            double dwave = 0.045 * sin(x * 7.0 + t * 0.6);
+            double x = xcol[col];
+            double dwave = 0.045 * (sx7[col] * wave_c + cx7[col] * wave_s);
 
             double best = 0.0;
             int best_k = -1;
@@ -338,7 +511,7 @@ static void draw_aurora(const MiraLiveState *st, MiraGrid *g, double aspect) {
                 if (dx >= halfw[k]) continue;
                 double across = 1.0 - dx / halfw[k];
                 double fall = 1.0 - y / dk;
-                double fold = 0.60 + 0.40 * sin(x * 20.0 + fold_phase[k]);
+                double fold = 0.60 + 0.40 * (sx20[col] * fold_c[k] + cx20[col] * fold_s[k]);
                 double intensity = (0.30 + 0.70 * across) * fall
                                  * (0.42 + 0.58 * fold) * shimmer[k] * 1.18;
                 if (intensity > best) {
@@ -398,19 +571,32 @@ static void draw_stars(const MiraLiveState *st, MiraGrid *g, double aspect) {
     const double t = st->t;
     static const double density[3] = { 0.024, 0.042, 0.060 };
     static const double speed[3] = { 0.18, 0.42, 0.90 };
+    const SceneCache *sc = &g_scene_cache[2];
+    const uint32_t *stars = sc->stars;
+    const double *xcol = sc->xcol;
+    const double *yrow = sc->yrow;
+    int qx[3], qy[3];
+    double trate[3];
+    for (int layer = 0; layer < 3; layer++) {
+        qx[layer] = (int)floor(0.5 - t * speed[layer]);
+        qy[layer] = (int)floor(0.5 - t * speed[layer] * 0.30);
+        trate[layer] = t * (0.7 + 0.45 * (double)layer);
+    }
 
     for (int row = 0; row < rows; row++) {
+        const uint32_t *rowp[3];
+        for (int layer = 0; layer < 3; layer++) {
+            unsigned ty = (unsigned)(row + qy[layer]) & (unsigned)(MIRA_STAR_TILE_H - 1);
+            rowp[layer] = stars +
+                ((size_t)layer * (size_t)MIRA_STAR_TILE_H + (size_t)ty) * (size_t)MIRA_STAR_TILE_W;
+        }
         for (int col = 0; col < cols; col++) {
             for (int layer = 0; layer < 3; layer++) {
-                double fx = (double)col + 0.5 - t * speed[layer];
-                double fy = (double)row + 0.5 - t * speed[layer] * 0.30;
-                int ix = (int)floor(fx);
-                int iy = (int)floor(fy);
-                uint32_t lh = hash_u32((uint32_t)ix, (uint32_t)iy,
-                                       st->seed + 0x9e37u * (uint32_t)(layer + 1));
+                unsigned tx = (unsigned)(col + qx[layer]) & (unsigned)(MIRA_STAR_TILE_W - 1);
+                uint32_t lh = rowp[layer][tx];
                 if ((double)(lh % 10000u) >= density[layer] * 10000.0) continue;
                 double phase = (double)((lh >> 8) % 6283u) * 0.001;
-                double tw = sin(t * (0.7 + 0.45 * (double)layer) + phase);
+                double tw = sin(trate[layer] + phase);
 
                 char ch;
                 unsigned char fg;
@@ -450,9 +636,9 @@ static void draw_stars(const MiraLiveState *st, MiraGrid *g, double aspect) {
                 char diag = (st->shoot_vx * st->shoot_vy > 0.0) ? '\\' : '/';
                 char head = (st->shoot_serial & 1) ? '@' : '*';
                 for (int row = 0; row < rows; row++) {
-                    double py = ((double)row + 0.5) / (double)rows;
+                    double py = yrow[row];
                     for (int col = 0; col < cols; col++) {
-                        double px = ((double)col + 0.5) / (double)cols * aspect;
+                        double px = xcol[col];
                         double dx = px - hx;
                         double dy = py - hy;
                         double along = dx * ux + dy * uy;
@@ -481,28 +667,32 @@ static void draw_stars(const MiraLiveState *st, MiraGrid *g, double aspect) {
 }
 
 static void draw_pulse(const MiraLiveState *st, MiraGrid *g, double aspect) {
+    (void)aspect;
     const int cols = g->cols;
     const int rows = g->rows;
     const double t = st->t;
-    const double cx = aspect * 0.5;
-    const double cy = 0.5;
     static const char ramp[5] = { '.', ':', '+', '*', '#' };
     static const unsigned char ring_fg[3][2] = {
         { 5, 13 },  /* cyan */
         { 7, 14 },  /* magenta */
         { 4, 3 }    /* accent / text */
     };
+    const SceneCache *sc = &g_scene_cache[3];
+    const uint32_t *hash = sc->hash;
+    const double *dist = sc->dist;
+    const double trate0 = t * 0.34;
+    const double trate1 = t * (0.34 - 0.13);
+    const double inv_sp0 = 1.0 / 0.155;
+    const double inv_sp1 = 1.0 / 0.235;
+    const double inv_halfw = 1.0 / 0.145;
+    const double inv_reach0 = 1.0 / 0.95;
+    const double inv_reach1 = 1.0 / 1.20;
 
     for (int row = 0; row < rows; row++) {
-        double y = ((double)row + 0.5) / (double)rows;
+        size_t base = (size_t)row * (size_t)cols;
         for (int col = 0; col < cols; col++) {
-            double x = ((double)col + 0.5) / (double)cols * aspect;
-            double dx = x - cx;
-            double dy = y - cy;
-            double r = sqrt(dx * dx + dy * dy);
-            uint32_t h = hash_u32((uint32_t)col, (uint32_t)row, st->seed);
-            double dith = hash_unit(h);
-
+            size_t idx = base + (size_t)col;
+            double r = dist[idx];
             if (r < 0.030) {
                 put_cell(g, col, row, '@', 15);
                 continue;
@@ -511,28 +701,43 @@ static void draw_pulse(const MiraLiveState *st, MiraGrid *g, double aspect) {
                 put_cell(g, col, row, r < 0.044 ? 'o' : '.', 13);
                 continue;
             }
+            uint32_t h = hash[idx];
+            double dith = hash_unit(h);
 
             double best = 0.0;
             int best_band = 0;
-            for (int k = 0; k < 2; k++) {
-                double spacing = k == 0 ? 0.155 : 0.235;
-                double q = r / spacing - t * (0.34 - 0.13 * (double)k)
-                         + (k == 0 ? 0.0 : 0.5);
-                double fr = q - floor(q);
-                double d = fabs(fr - 0.5);
-                double halfw = 0.145;
-                if (d >= halfw) continue;
-                double v = 1.0 - d / halfw;
-                double inten = v * v;
-                double reach = 0.95 + 0.25 * (double)k;
-                double fade = 1.0 - r / reach;
-                if (fade <= 0.0) continue;
-                inten *= fade * fade * 1.15;
-                if (inten > best) {
-                    best = inten;
-                    best_band = (int)floor(q);
+
+            /* Band 0 (fine rings). */
+            double q0 = r * inv_sp0 - trate0;
+            double fq0 = fast_floor(q0);
+            double d0 = fabs((q0 - fq0) - 0.5);
+            if (d0 < 0.145) {
+                double v = 1.0 - d0 * inv_halfw;
+                double fade = 1.0 - r * inv_reach0;
+                if (fade > 0.0) {
+                    double inten = v * v * fade * fade * 1.15;
+                    if (inten > best) {
+                        best = inten;
+                        best_band = (int)fq0;
+                    }
                 }
             }
+            /* Band 1 (wide rings, offset by half a period). */
+            double q1 = r * inv_sp1 - trate1 + 0.5;
+            double fq1 = fast_floor(q1);
+            double d1 = fabs((q1 - fq1) - 0.5);
+            if (d1 < 0.145) {
+                double v = 1.0 - d1 * inv_halfw;
+                double fade = 1.0 - r * inv_reach1;
+                if (fade > 0.0) {
+                    double inten = v * v * fade * fade * 1.15;
+                    if (inten > best) {
+                        best = inten;
+                        best_band = (int)fq1;
+                    }
+                }
+            }
+
             if (best > 0.045) {
                 double qv = best * 4.2 + dith * 0.9;
                 int tier = (int)qv;
@@ -599,6 +804,7 @@ void mira_live_draw(const MiraLiveState *st, MiraGrid *grid) {
                   / ((double)grid->rows * (double)MIRA_CELL_H);
     if (!(aspect > 0.0)) return;
     int scene = normalize_scene(st->scene);
+    if (scene_cache_get(scene, st->seed, grid->cols, grid->rows, aspect) == NULL) return;
     switch (scene) {
     case 0: draw_tide(st, grid, aspect); break;
     case 1: draw_aurora(st, grid, aspect); break;

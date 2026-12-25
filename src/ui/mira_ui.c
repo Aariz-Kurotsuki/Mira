@@ -18,7 +18,7 @@
 #define PREVIEW_ROWS 18
 #define PREVIEW_W (PREVIEW_COLS * MIRA_CELL_W)
 #define PREVIEW_H (PREVIEW_ROWS * MIRA_CELL_H)
-#define PREVIEW_INTERVAL_MS 150
+#define PREVIEW_INTERVAL_MS 200
 #define LIVE_FPS 24
 
 typedef struct {
@@ -41,6 +41,7 @@ typedef struct {
     MiraGrid grid;
     MiraLiveState st;
     uint32_t *px;
+    GdkPixbuf *pbuf;
     GtkWidget *button;
     GtkWidget *image;
     GtkWidget *badge;
@@ -129,6 +130,7 @@ static void free_live_card(gpointer p) {
     LiveCard *c = p;
     if (!c) return;
     if (c->have_grid) mira_grid_free(&c->grid);
+    if (c->pbuf) g_object_unref(c->pbuf);
     g_free(c->px);
     g_free(c);
 }
@@ -880,23 +882,24 @@ static void live_card_render(LiveCard *c) {
     mira_live_draw(&c->st, &c->grid);
     mira_render_full(&c->grid, &app->live_colors, c->px, PREVIEW_W);
     /* The renderer emits 0xFFRRGGBB (Wayland XRGB8888 memory order); convert to RGBA bytes for GdkPixbuf. */
-    GdkPixbuf *pb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, PREVIEW_W, PREVIEW_H);
-    if (pb) {
-        guchar *dst = gdk_pixbuf_get_pixels(pb);
-        int rstride = gdk_pixbuf_get_rowstride(pb);
+    if (!c->pbuf) c->pbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, PREVIEW_W, PREVIEW_H);
+    if (c->pbuf) {
+        guchar *dst = gdk_pixbuf_get_pixels(c->pbuf);
+        int rstride = gdk_pixbuf_get_rowstride(c->pbuf);
         for (int y = 0; y < PREVIEW_H; y++) {
             const uint32_t *src = c->px + (size_t)y * PREVIEW_W;
             guchar *d = dst + (size_t)y * (size_t)rstride;
             for (int x = 0; x < PREVIEW_W; x++) {
                 uint32_t p = src[x];
-                d[x * 4 + 0] = (guchar)((p >> 16) & 0xffu);
-                d[x * 4 + 1] = (guchar)((p >> 8) & 0xffu);
-                d[x * 4 + 2] = (guchar)(p & 0xffu);
-                d[x * 4 + 3] = 0xffu;
+                uint32_t q = 0xFF000000u
+                           | ((p & 0x000000FFu) << 16)
+                           | (p & 0x0000FF00u)
+                           | ((p & 0x00FF0000u) >> 16);
+                memcpy(d + x * 4, &q, 4);
             }
         }
-        gtk_image_set_from_pixbuf(GTK_IMAGE(c->image), pb);
-        g_object_unref(pb);
+        gtk_image_set_from_pixbuf(GTK_IMAGE(c->image), c->pbuf);
+        gtk_widget_queue_draw(c->image);
     }
 }
 
