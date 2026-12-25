@@ -1,0 +1,7 @@
+atlas-bg
+atlas-bg-*
+tests/test_core
+tests/test_live
+build/
+*.o
+*.core

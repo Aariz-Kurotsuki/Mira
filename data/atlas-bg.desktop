@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mira
+GenericName=Wallpaper Manager
+Comment=Static wallpapers and glyph-art live backgrounds for ATLAS
+Exec=atlas-bg
+TryExec=atlas-bg
+Icon=atlas-bg
+Terminal=false
+Categories=Graphics;Utility;
+StartupNotify=true
+StartupWMClass=atlas-bg
