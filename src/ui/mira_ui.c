@@ -18,6 +18,10 @@
 #define PREVIEW_ROWS 18
 #define PREVIEW_W (PREVIEW_COLS * MIRA_CELL_W)
 #define PREVIEW_H (PREVIEW_ROWS * MIRA_CELL_H)
+#define HERO_COLS 40
+#define HERO_ROWS 15
+#define HERO_W (HERO_COLS * MIRA_CELL_W)
+#define HERO_H (HERO_ROWS * MIRA_CELL_H)
 #define PREVIEW_INTERVAL_MS 250
 #define LIVE_FPS 24
 
@@ -69,6 +73,7 @@ struct MiraApp {
     GtkWidget *wall_flow;
     GtkWidget *filter_bar;
     GtkWidget *active_preview;
+    GtkWidget *active_frame;
     GtkWidget *active_name;
     GtkWidget *active_meta;
     GtkWidget *active_chip;
@@ -88,12 +93,22 @@ struct MiraApp {
     int wall_thumbs_started;
     guint preview_timer;
     gint64 last_tick_us;
+    /* Animated preview of the running live scene in the hero panel. */
+    MiraGrid active_grid;
+    MiraLiveState active_st;
+    uint32_t *active_px;
+    GdkPixbuf *active_pbuf;
+    int active_have_grid;
+    int active_scene;
 };
 
 enum { WORK_APPLY = 0, WORK_LIVE = 1, WORK_STOP_LIVE = 2 };
 
 static void mira_ui_show_view(MiraApp *app, const char *view);
 static void live_card_render(LiveCard *c);
+static void app_live_preview_ensure(MiraApp *app);
+static void app_live_preview_free(MiraApp *app);
+static void app_live_preview_render(MiraApp *app);
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -348,48 +363,65 @@ static void app_apply_css(MiraApp *app) {
     const char *accent = safe(p->accent);
     const char *accent_fg = safe(p->accent_fg);
     const char *red = safe(p->red);
+    const char *cyan = safe(p->cyan);
 
     GString *s = g_string_new(NULL);
-    g_string_append_printf(s, "* { font-family: 'Inter', 'Cantarell', 'DejaVu Sans', sans-serif; font-size: 13px; }\n");
-    g_string_append_printf(s, "window, .mira-root { background-color: %s; color: %s; }\n", bg, fg);
+    g_string_append_printf(s, "* { font-family: 'Inter', 'Noto Sans', 'Cantarell', 'DejaVu Sans', sans-serif; font-size: 13px; }\n");
+    g_string_append_printf(s, "window { background-color: %s; color: %s; }\n", bg, fg);
+    g_string_append_printf(s, ".mira-root { background-color: %s; background-image: linear-gradient(145deg, %s, %s); color: %s; }\n", bg, bg, surface, fg);
     g_string_append_printf(s, ".sidebar { background-color: %s; border-right: 1px solid %s; }\n", surface, outline);
-    g_string_append_printf(s, ".brand { font-size: 27px; font-weight: 800; color: %s; letter-spacing: 0.5px; }\n", fg);
-    g_string_append_printf(s, ".brand-sub { font-size: 10px; font-weight: 700; color: %s; letter-spacing: 2.2px; }\n", accent);
-    g_string_append_printf(s, ".nav-btn { background: transparent; background-image: none; border: none; box-shadow: none; padding: 9px 12px; border-radius: 10px; color: %s; font-weight: 600; }\n", muted);
+    g_string_append_printf(s, ".brand-mark { background-color: %s; background-image: linear-gradient(135deg, %s, %s); color: %s; border-radius: 13px; padding: 7px 11px; font-size: 20px; font-weight: 800; }\n", accent, accent, cyan, accent_fg);
+    g_string_append_printf(s, ".brand { font-size: 24px; font-weight: 800; color: %s; letter-spacing: -0.4px; }\n", fg);
+    g_string_append_printf(s, ".brand-sub { font-size: 9px; font-weight: 800; color: %s; letter-spacing: 2.4px; }\n", accent);
+    g_string_append_printf(s, ".nav-btn { background: transparent; background-image: none; border: none; box-shadow: none; padding: 10px 12px; border-radius: 12px; color: %s; font-weight: 600; }\n", muted);
     g_string_append_printf(s, ".nav-btn:hover { background-color: %s; color: %s; }\n", container, fg);
-    g_string_append_printf(s, ".nav-btn.active { background-color: %s; color: %s; }\n", accent, accent_fg);
-    g_string_append_printf(s, ".search { background-color: %s; border: 1px solid %s; border-radius: 12px; padding: 7px 13px; color: %s; min-height: 20px; }\n", surface, outline, fg);
-    g_string_append_printf(s, ".search:focus { border-color: %s; }\n", accent);
-    g_string_append_printf(s, ".close-btn { background: transparent; background-image: none; border: none; box-shadow: none; color: %s; font-size: 16px; padding: 4px 10px; border-radius: 8px; }\n", muted);
-    g_string_append_printf(s, ".close-btn:hover { background-color: %s; color: %s; }\n", container, fg);
-    g_string_append_printf(s, ".page-title { font-size: 21px; font-weight: 700; color: %s; }\n", fg);
-    g_string_append_printf(s, ".section-title { font-size: 12px; font-weight: 700; color: %s; letter-spacing: 1.2px; }\n", muted);
+    g_string_append_printf(s, ".nav-btn.active { background-color: %s; background-image: linear-gradient(135deg, %s, %s); color: %s; }\n", accent, accent, cyan, accent_fg);
+    g_string_append_printf(s, ".side-meta { font-size: 10px; color: %s; }\n", muted);
+    g_string_append_printf(s, ".topbar { background: transparent; }\n");
+    g_string_append_printf(s, ".search { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 999px; padding: 7px 16px; color: %s; min-height: 22px; }\n", container, outline, fg);
+    g_string_append_printf(s, ".search:focus { border-color: %s; background-color: %s; }\n", accent, surface);
+    g_string_append_printf(s, ".chip { background-color: %s; color: %s; border: 1px solid %s; border-radius: 999px; padding: 5px 12px; font-size: 11px; font-weight: 700; }\n", container, fg, outline);
+    g_string_append_printf(s, ".chip.chip-live { background-color: %s; background-image: linear-gradient(135deg, %s, %s); color: %s; border-color: %s; }\n", accent, accent, cyan, accent_fg, accent);
+    g_string_append_printf(s, ".chip-soft { background-color: %s; color: %s; border: 1px solid %s; border-radius: 999px; padding: 4px 10px; font-size: 10px; font-weight: 700; }\n", high, fg, outline);
+    g_string_append_printf(s, ".close-btn { background: transparent; background-image: none; border: 1px solid %s; box-shadow: none; color: %s; font-size: 13px; font-weight: 700; min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; }\n", outline, muted);
+    g_string_append_printf(s, ".close-btn:hover { background-color: %s; border-color: %s; color: %s; }\n", container, accent, fg);
+    g_string_append_printf(s, ".eyebrow { font-size: 10px; font-weight: 800; color: %s; letter-spacing: 2.0px; }\n", accent);
+    g_string_append_printf(s, ".page-title { font-size: 28px; font-weight: 800; color: %s; letter-spacing: -0.5px; }\n", fg);
+    g_string_append_printf(s, ".hero-title { font-size: 23px; font-weight: 800; color: %s; letter-spacing: -0.3px; }\n", fg);
+    g_string_append_printf(s, ".subtitle { font-size: 13px; color: %s; }\n", muted);
+    g_string_append_printf(s, ".section-title { font-size: 10px; font-weight: 800; color: %s; letter-spacing: 1.8px; }\n", muted);
     g_string_append_printf(s, ".muted { color: %s; }\n", muted);
     g_string_append_printf(s, ".accent { color: %s; }\n", accent);
-    g_string_append_printf(s, ".panel { background-color: %s; border: 1px solid %s; border-radius: 16px; padding: 14px; }\n", surface, outline);
-    g_string_append_printf(s, ".chip { background-color: %s; color: %s; border-radius: 20px; padding: 5px 12px; font-size: 11px; font-weight: 700; }\n", high, fg);
-    g_string_append_printf(s, ".action-btn { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 12px; padding: 9px 13px; color: %s; font-weight: 600; }\n", container, outline, fg);
+    g_string_append_printf(s, ".panel { background-color: %s; background-image: linear-gradient(135deg, %s, %s); border: 1px solid %s; border-radius: 20px; padding: 16px; }\n", surface, surface, container, outline);
+    g_string_append_printf(s, ".quick-panel { background-color: %s; border: 1px solid %s; border-radius: 16px; padding: 14px; }\n", surface, outline);
+    g_string_append_printf(s, ".preview-frame { background-color: #000000; border: 1px solid %s; border-radius: 14px; padding: 4px; }\n", outline);
+    g_string_append_printf(s, ".segmented { background-color: %s; border: 1px solid %s; border-radius: 999px; padding: 3px; }\n", container, outline);
+    g_string_append_printf(s, ".seg-btn { background: transparent; background-image: none; border: none; box-shadow: none; border-radius: 999px; padding: 5px 13px; color: %s; font-weight: 700; font-size: 12px; }\n", muted);
+    g_string_append_printf(s, ".seg-btn:hover { color: %s; }\n", fg);
+    g_string_append_printf(s, ".seg-btn.active { background-color: %s; background-image: linear-gradient(135deg, %s, %s); color: %s; }\n", accent, accent, cyan, accent_fg);
+    g_string_append_printf(s, ".action-btn { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 12px; padding: 8px 13px; color: %s; font-weight: 600; }\n", container, outline, fg);
     g_string_append_printf(s, ".action-btn:hover { background-color: %s; border-color: %s; color: %s; }\n", high, accent, fg);
     g_string_append_printf(s, ".action-btn:disabled { color: %s; border-color: %s; background-color: %s; }\n", outline, outline, surface);
-    g_string_append_printf(s, ".primary-btn { background-color: %s; background-image: none; border: none; border-radius: 12px; padding: 9px 15px; color: %s; font-weight: 700; }\n", accent, accent_fg);
-    g_string_append_printf(s, ".primary-btn:hover { background-color: %s; }\n", high);
-    g_string_append_printf(s, ".pill { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 18px; padding: 5px 14px; color: %s; font-weight: 600; font-size: 12px; }\n", container, outline, muted);
+    g_string_append_printf(s, ".primary-btn { background-color: %s; background-image: linear-gradient(135deg, %s, %s); border: none; border-radius: 12px; padding: 9px 16px; color: %s; font-weight: 700; }\n", accent, accent, cyan, accent_fg);
+    g_string_append_printf(s, ".primary-btn:hover { background-image: linear-gradient(135deg, %s, %s); }\n", cyan, accent);
+    g_string_append_printf(s, ".pill { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 999px; padding: 5px 14px; color: %s; font-weight: 600; font-size: 12px; }\n", container, outline, muted);
     g_string_append_printf(s, ".pill:hover { border-color: %s; color: %s; }\n", accent, fg);
     g_string_append_printf(s, ".pill.active { background-color: %s; color: %s; border-color: %s; }\n", accent, accent_fg, accent);
-    g_string_append_printf(s, ".wall-btn { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 14px; padding: 8px; color: %s; box-shadow: none; }\n", container, outline, fg);
-    g_string_append_printf(s, ".wall-btn:hover { border-color: %s; background-color: %s; }\n", accent, high);
+    g_string_append_printf(s, ".wall-btn { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 16px; padding: 8px; color: %s; box-shadow: none; }\n", surface, outline, fg);
+    g_string_append_printf(s, ".wall-btn:hover { border-color: %s; background-color: %s; }\n", accent, container);
     g_string_append_printf(s, ".wall-btn.is-active { border: 2px solid %s; }\n", accent);
     g_string_append_printf(s, ".wall-name { font-weight: 600; font-size: 12px; color: %s; }\n", fg);
-    g_string_append_printf(s, ".wall-meta { font-size: 11px; color: %s; }\n", muted);
-    g_string_append_printf(s, ".badge { background-color: %s; color: %s; border-radius: 12px; padding: 2px 9px; font-size: 10px; font-weight: 800; }\n", accent, accent_fg);
-    g_string_append_printf(s, ".live-card { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 16px; padding: 10px; color: %s; box-shadow: none; }\n", container, outline, fg);
-    g_string_append_printf(s, ".live-card:hover { border-color: %s; background-color: %s; }\n", accent, high);
-    g_string_append_printf(s, ".live-card.is-active { border: 2px solid %s; }\n", accent);
+    g_string_append_printf(s, ".wall-meta { font-size: 10px; color: %s; }\n", muted);
+    g_string_append_printf(s, ".badge { background-color: %s; color: %s; border-radius: 999px; padding: 3px 9px; font-size: 9px; font-weight: 800; letter-spacing: 0.8px; }\n", accent, accent_fg);
+    g_string_append_printf(s, ".live-card { background-color: %s; background-image: none; border: 1px solid %s; border-radius: 18px; padding: 12px; color: %s; box-shadow: none; }\n", surface, outline, fg);
+    g_string_append_printf(s, ".live-card:hover { border-color: %s; background-color: %s; }\n", accent, container);
+    g_string_append_printf(s, ".live-card.is-active { border: 2px solid %s; background-color: %s; }\n", accent, container);
     g_string_append_printf(s, ".live-title { font-weight: 700; font-size: 15px; color: %s; }\n", fg);
     g_string_append_printf(s, ".live-desc { font-size: 12px; color: %s; }\n", muted);
     g_string_append_printf(s, ".live-cta { font-weight: 700; font-size: 12px; color: %s; }\n", accent);
-    g_string_append_printf(s, ".status-bar { background-color: %s; border-top: 1px solid %s; color: %s; padding: 6px 16px; font-size: 11px; }\n", surface, outline, muted);
+    g_string_append_printf(s, ".status-bar { background-color: %s; border-top: 1px solid %s; color: %s; padding: 7px 20px; font-size: 11px; }\n", surface, outline, muted);
     g_string_append_printf(s, ".error { color: %s; }\n", red);
+    g_string_append_printf(s, ".hint { font-size: 11px; color: %s; }\n", muted);
     g_string_append_printf(s, "scrollbar { background: transparent; border: none; }\n");
     g_string_append_printf(s, "scrollbar slider { background-color: %s; border-radius: 6px; min-width: 6px; min-height: 6px; }\n", outline);
 
@@ -437,7 +469,7 @@ static void refresh_live_markers(MiraApp *app) {
         if (active) gtk_style_context_add_class(ctx, "is-active");
         else gtk_style_context_remove_class(ctx, "is-active");
         if (c->badge) gtk_widget_set_visible(c->badge, active ? TRUE : FALSE);
-        if (c->cta) gtk_label_set_text(GTK_LABEL(c->cta), active ? "Running now" : "Click to apply live");
+        if (c->cta) gtk_label_set_text(GTK_LABEL(c->cta), active ? "Running now" : "Apply live  →");
     }
 }
 
@@ -446,12 +478,22 @@ static void refresh_now_panel(MiraApp *app) {
     if (app->live_running) {
         int idx = app->live_scene ? mira_live_scene_index(app->live_scene) : -1;
         const MiraSceneInfo *info = idx >= 0 ? mira_live_scene_info(idx) : NULL;
-        if (app->active_chip) gtk_label_set_text(GTK_LABEL(app->active_chip), "LIVE NOW");
+        if (app->active_chip) {
+            gtk_label_set_text(GTK_LABEL(app->active_chip), "LIVE NOW");
+            gtk_style_context_add_class(gtk_widget_get_style_context(app->active_chip), "chip-live");
+        }
         if (app->active_name) gtk_label_set_text(GTK_LABEL(app->active_name), info ? info->name : "Live animation");
         if (app->active_meta) gtk_label_set_text(GTK_LABEL(app->active_meta), info ? info->description : "The animated glyph background is running.");
-        if (app->active_preview) gtk_widget_set_visible(app->active_preview, FALSE);
+        app_live_preview_ensure(app);
+        if (app->active_frame) gtk_widget_set_visible(app->active_frame, app->active_have_grid ? TRUE : FALSE);
+        if (app->active_preview) gtk_widget_set_visible(app->active_preview, app->active_have_grid ? TRUE : FALSE);
     } else {
-        if (app->active_chip) gtk_label_set_text(GTK_LABEL(app->active_chip), "NOW SHOWING");
+        if (app->active_chip) {
+            gtk_label_set_text(GTK_LABEL(app->active_chip), "NOW SHOWING");
+            gtk_style_context_remove_class(gtk_widget_get_style_context(app->active_chip), "chip-live");
+        }
+        app_live_preview_free(app);
+        if (app->active_frame) gtk_widget_set_visible(app->active_frame, TRUE);
         if (app->active_preview) gtk_widget_set_visible(app->active_preview, TRUE);
         if (app->active_name) {
             const char *base = NULL;
@@ -748,6 +790,10 @@ static void set_scheme(MiraApp *app, int scheme) {
         c->st.scheme = app->scheme ? MIRA_LIVE_SCHEME_MONO : MIRA_LIVE_SCHEME_AUTO;
         if (c->have_grid) live_card_render(c);
     }
+    if (app->active_have_grid) {
+        app->active_st.scheme = app->scheme ? MIRA_LIVE_SCHEME_MONO : MIRA_LIVE_SCHEME_AUTO;
+        app_live_preview_render(app);
+    }
     if (app->live_running && app->live_scene && app->live_scene[0]) {
         if (app->applying) {
             set_status(app, "Colour scheme saved — it will apply after the current change.");
@@ -771,7 +817,7 @@ static void on_scheme_clicked(GtkButton *btn, gpointer data) {
 
 static GtkWidget *make_scheme_button(MiraApp *app, const char *label, const char *value) {
     GtkWidget *btn = gtk_button_new_with_label(label);
-    gtk_style_context_add_class(gtk_widget_get_style_context(btn), "pill");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btn), "seg-btn");
     gtk_widget_set_focus_on_click(btn, FALSE);
     gtk_widget_set_tooltip_text(btn, strcmp(value, "mono") == 0
         ? "High-contrast black & white glyph scenes"
@@ -799,7 +845,7 @@ static GtkWidget *make_wall_card(MiraApp *app, const MiraWallpaper *w) {
     gtk_widget_set_tooltip_text(btn, w->path);
     g_object_set_data(G_OBJECT(btn), "mira-app", app);
 
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     GtkWidget *image = gtk_image_new();
     GdkPixbuf *ph = placeholder_pixbuf(240, 135, app->palette.surface_high);
     if (ph) {
@@ -807,7 +853,11 @@ static GtkWidget *make_wall_card(MiraApp *app, const MiraWallpaper *w) {
         g_object_unref(ph);
     }
     gtk_widget_set_size_request(image, 240, 135);
-    gtk_box_pack_start(GTK_BOX(box), image, FALSE, FALSE, 0);
+    GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(frame), "preview-frame");
+    gtk_widget_set_halign(frame, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(frame), image, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), frame, FALSE, FALSE, 0);
 
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     const char *short_name = w->name && w->name[0] ? w->name : w->path;
@@ -816,7 +866,8 @@ static GtkWidget *make_wall_card(MiraApp *app, const MiraWallpaper *w) {
     g_free(base);
     gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_label_set_max_width_chars(GTK_LABEL(name), 22);
+    gtk_label_set_width_chars(GTK_LABEL(name), 1);
+    gtk_label_set_max_width_chars(GTK_LABEL(name), 34);
     gtk_style_context_add_class(gtk_widget_get_style_context(name), "wall-name");
     gtk_box_pack_start(GTK_BOX(row), name, TRUE, TRUE, 0);
 
@@ -905,6 +956,73 @@ static void live_card_render(LiveCard *c) {
     }
 }
 
+static void app_live_preview_free(MiraApp *app) {
+    if (!app) return;
+    if (app->active_have_grid) mira_grid_free(&app->active_grid);
+    if (app->active_pbuf) {
+        g_object_unref(app->active_pbuf);
+        app->active_pbuf = NULL;
+    }
+    g_free(app->active_px);
+    app->active_px = NULL;
+    app->active_have_grid = 0;
+    app->active_scene = -1;
+}
+
+static void app_live_preview_render(MiraApp *app) {
+    if (!app || !app->active_have_grid || !app->active_px || !app->active_preview) return;
+    mira_live_draw(&app->active_st, &app->active_grid);
+    mira_render_full(&app->active_grid, &app->live_colors, app->active_px, HERO_W);
+    if (!app->active_pbuf) app->active_pbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, HERO_W, HERO_H);
+    if (!app->active_pbuf) return;
+    guchar *dst = gdk_pixbuf_get_pixels(app->active_pbuf);
+    int rstride = gdk_pixbuf_get_rowstride(app->active_pbuf);
+    for (int y = 0; y < HERO_H; y++) {
+        const uint32_t *src = app->active_px + (size_t)y * HERO_W;
+        guchar *d = dst + (size_t)y * (size_t)rstride;
+        for (int x = 0; x < HERO_W; x++) {
+            uint32_t p = src[x];
+            uint32_t q = 0xFF000000u
+                       | ((p & 0x000000FFu) << 16)
+                       | (p & 0x0000FF00u)
+                       | ((p & 0x00FF0000u) >> 16);
+            memcpy(d + x * 4, &q, 4);
+        }
+    }
+    gtk_image_set_from_pixbuf(GTK_IMAGE(app->active_preview), app->active_pbuf);
+    gtk_widget_queue_draw(app->active_preview);
+}
+
+static void app_live_preview_ensure(MiraApp *app) {
+    if (!app) return;
+    int idx = (app->live_running && app->live_scene && app->live_scene[0])
+            ? mira_live_scene_index(app->live_scene) : -1;
+    if (idx < 0) {
+        app_live_preview_free(app);
+        return;
+    }
+    if (app->active_scene != idx || !app->active_have_grid) {
+        app_live_preview_free(app);
+        if (mira_grid_init(&app->active_grid, HERO_COLS, HERO_ROWS) == 0) {
+            app->active_px = malloc((size_t)HERO_W * HERO_H * sizeof(uint32_t));
+            if (app->active_px) {
+                app->active_have_grid = 1;
+                app->active_scene = idx;
+            } else {
+                mira_grid_free(&app->active_grid);
+            }
+        }
+        if (app->active_have_grid) {
+            mira_live_init(&app->active_st, idx, (uint32_t)(7 + idx));
+            app->active_st.scheme = app->scheme ? MIRA_LIVE_SCHEME_MONO : MIRA_LIVE_SCHEME_AUTO;
+            for (int i = 0; i < 26; i++) mira_live_step(&app->active_st, 1.0 / 24.0);
+        }
+    } else {
+        app->active_st.scheme = app->scheme ? MIRA_LIVE_SCHEME_MONO : MIRA_LIVE_SCHEME_AUTO;
+    }
+    if (app->active_have_grid) app_live_preview_render(app);
+}
+
 static gboolean preview_timer_cb(gpointer data) {
     MiraApp *app = data;
     if (!app || !app->window) return G_SOURCE_REMOVE;
@@ -920,6 +1038,10 @@ static gboolean preview_timer_cb(gpointer data) {
         if (!c->have_grid) continue;
         mira_live_step(&c->st, dt);
         live_card_render(c);
+    }
+    if (app->live_running && app->active_have_grid) {
+        mira_live_step(&app->active_st, dt);
+        app_live_preview_render(app);
     }
     return G_SOURCE_CONTINUE;
 }
@@ -952,40 +1074,45 @@ static GtkWidget *make_live_card(MiraApp *app, int scene) {
     g_object_set_data(G_OBJECT(btn), "mira-app", app);
     g_signal_connect(btn, "clicked", G_CALLBACK(on_live_card_clicked), card);
 
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 9);
     GtkWidget *image = gtk_image_new();
-    GdkPixbuf *ph = placeholder_pixbuf(PREVIEW_W, PREVIEW_H, app->palette.background);
+    GdkPixbuf *ph = placeholder_pixbuf(PREVIEW_W, PREVIEW_H, "#000000");
     if (ph) {
         gtk_image_set_from_pixbuf(GTK_IMAGE(image), ph);
         g_object_unref(ph);
     }
     gtk_widget_set_size_request(image, PREVIEW_W, PREVIEW_H);
-    gtk_widget_set_halign(image, GTK_ALIGN_CENTER);
-    gtk_box_pack_start(GTK_BOX(box), image, FALSE, FALSE, 0);
+    GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(frame), "preview-frame");
+    gtk_widget_set_halign(frame, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(frame), image, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), frame, FALSE, FALSE, 0);
 
+    GtkWidget *trow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *title = gtk_label_new(info->name);
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
     gtk_style_context_add_class(gtk_widget_get_style_context(title), "live-title");
-    gtk_box_pack_start(GTK_BOX(box), title, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(trow), title, TRUE, TRUE, 0);
+    GtkWidget *badge = gtk_label_new("ACTIVE");
+    gtk_style_context_add_class(gtk_widget_get_style_context(badge), "badge");
+    gtk_widget_set_valign(badge, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(badge, FALSE);
+    gtk_box_pack_end(GTK_BOX(trow), badge, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), trow, FALSE, FALSE, 0);
 
     GtkWidget *desc = gtk_label_new(info->description);
     gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(desc), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(desc), 42);
+    gtk_label_set_max_width_chars(GTK_LABEL(desc), 48);
     gtk_style_context_add_class(gtk_widget_get_style_context(desc), "live-desc");
     gtk_widget_set_size_request(desc, -1, 34);
     gtk_box_pack_start(GTK_BOX(box), desc, FALSE, FALSE, 0);
 
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget *cta = gtk_label_new("Click to apply live");
+    GtkWidget *cta = gtk_label_new("Apply live  →");
     gtk_label_set_xalign(GTK_LABEL(cta), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(cta), "live-cta");
-    gtk_box_pack_start(GTK_BOX(row), cta, TRUE, TRUE, 0);
-    GtkWidget *badge = gtk_label_new("ACTIVE");
-    gtk_style_context_add_class(gtk_widget_get_style_context(badge), "badge");
-    gtk_widget_set_visible(badge, FALSE);
-    gtk_box_pack_end(GTK_BOX(row), badge, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), cta, FALSE, FALSE, 0);
 
     gtk_container_add(GTK_CONTAINER(btn), box);
     card->button = btn;
@@ -1103,12 +1230,17 @@ static void on_pill_clicked(GtkButton *btn, gpointer data) {
 static GtkWidget *build_home_view(MiraApp *app) {
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
-    gtk_widget_set_margin_start(root, 24);
-    gtk_widget_set_margin_end(root, 24);
-    gtk_widget_set_margin_top(root, 20);
-    gtk_widget_set_margin_bottom(root, 24);
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
+    gtk_widget_set_margin_start(root, 28);
+    gtk_widget_set_margin_end(root, 28);
+    gtk_widget_set_margin_top(root, 12);
+    gtk_widget_set_margin_bottom(root, 28);
     gtk_container_add(GTK_CONTAINER(scroll), root);
+
+    GtkWidget *eyebrow = gtk_label_new("ANIMATED GLYPH WALLPAPERS");
+    gtk_label_set_xalign(GTK_LABEL(eyebrow), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(eyebrow), "eyebrow");
+    gtk_box_pack_start(GTK_BOX(root), eyebrow, FALSE, FALSE, 0);
 
     GtkWidget *title = gtk_label_new("Live wallpapers");
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
@@ -1119,24 +1251,29 @@ static GtkWidget *build_home_view(MiraApp *app) {
     gtk_label_set_xalign(GTK_LABEL(sub), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(sub), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(sub), 84);
-    gtk_style_context_add_class(gtk_widget_get_style_context(sub), "muted");
+    gtk_style_context_add_class(gtk_widget_get_style_context(sub), "subtitle");
     gtk_box_pack_start(GTK_BOX(root), sub, FALSE, FALSE, 0);
 
     /* Now showing / live panel */
-    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
     gtk_style_context_add_class(gtk_widget_get_style_context(panel), "panel");
     GtkWidget *preview = gtk_image_new();
-    GdkPixbuf *pb = placeholder_pixbuf(240, 135, app->palette.surface_high);
+    GdkPixbuf *pb = placeholder_pixbuf(240, 135, "#000000");
     if (pb) {
         gtk_image_set_from_pixbuf(GTK_IMAGE(preview), pb);
         g_object_unref(pb);
     }
     gtk_widget_set_size_request(preview, 240, 135);
-    gtk_widget_set_valign(preview, GTK_ALIGN_CENTER);
     app->active_preview = preview;
-    gtk_box_pack_start(GTK_BOX(panel), preview, FALSE, FALSE, 0);
+    GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(frame), "preview-frame");
+    gtk_widget_set_valign(frame, GTK_ALIGN_CENTER);
+    gtk_widget_set_halign(frame, GTK_ALIGN_START);
+    gtk_box_pack_start(GTK_BOX(frame), preview, FALSE, FALSE, 0);
+    app->active_frame = frame;
+    gtk_box_pack_start(GTK_BOX(panel), frame, FALSE, FALSE, 0);
 
-    GtkWidget *pbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
+    GtkWidget *pbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_valign(pbox, GTK_ALIGN_CENTER);
     GtkWidget *chip = gtk_label_new("NOW SHOWING");
     gtk_style_context_add_class(gtk_widget_get_style_context(chip), "chip");
@@ -1148,20 +1285,20 @@ static GtkWidget *build_home_view(MiraApp *app) {
     gtk_label_set_xalign(GTK_LABEL(aname), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(aname), PANGO_ELLIPSIZE_MIDDLE);
     gtk_label_set_max_width_chars(GTK_LABEL(aname), 40);
-    gtk_style_context_add_class(gtk_widget_get_style_context(aname), "page-title");
+    gtk_style_context_add_class(gtk_widget_get_style_context(aname), "hero-title");
     app->active_name = aname;
     gtk_box_pack_start(GTK_BOX(pbox), aname, FALSE, FALSE, 0);
 
     GtkWidget *ameta = gtk_label_new("Pick a live style or choose a static image from the gallery.");
     gtk_label_set_xalign(GTK_LABEL(ameta), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(ameta), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(ameta), 54);
-    gtk_style_context_add_class(gtk_widget_get_style_context(ameta), "muted");
+    gtk_label_set_max_width_chars(GTK_LABEL(ameta), 56);
+    gtk_style_context_add_class(gtk_widget_get_style_context(ameta), "subtitle");
     app->active_meta = ameta;
     gtk_box_pack_start(GTK_BOX(pbox), ameta, FALSE, FALSE, 0);
 
-    GtkWidget *brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget *open_gal = gtk_button_new_with_label("Open gallery");
+    GtkWidget *brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+    GtkWidget *open_gal = gtk_button_new_with_label("Open gallery  →");
     gtk_style_context_add_class(gtk_widget_get_style_context(open_gal), "primary-btn");
     gtk_widget_set_focus_on_click(open_gal, FALSE);
     g_object_set_data(G_OBJECT(open_gal), "mira-app", app);
@@ -1180,8 +1317,16 @@ static GtkWidget *build_home_view(MiraApp *app) {
     GtkWidget *styles_title = gtk_label_new("ANIMATION STYLES");
     gtk_label_set_xalign(GTK_LABEL(styles_title), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(styles_title), "section-title");
-    gtk_box_pack_start(GTK_BOX(style_head), styles_title, TRUE, TRUE, 0);
-    GtkWidget *scheme_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_pack_start(GTK_BOX(style_head), styles_title, FALSE, FALSE, 0);
+    int nscenes = mira_live_scene_count();
+    char *scene_count = g_strdup_printf("%d scenes", nscenes);
+    GtkWidget *count_chip = gtk_label_new(scene_count);
+    g_free(scene_count);
+    gtk_style_context_add_class(gtk_widget_get_style_context(count_chip), "chip-soft");
+    gtk_widget_set_valign(count_chip, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(style_head), count_chip, FALSE, FALSE, 0);
+    GtkWidget *scheme_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_style_context_add_class(gtk_widget_get_style_context(scheme_box), "segmented");
     gtk_widget_set_valign(scheme_box, GTK_ALIGN_CENTER);
     app->scheme_auto_btn = make_scheme_button(app, "Theme colours", "auto");
     app->scheme_mono_btn = make_scheme_button(app, "Black & white", "mono");
@@ -1191,10 +1336,9 @@ static GtkWidget *build_home_view(MiraApp *app) {
     gtk_box_pack_start(GTK_BOX(root), style_head, FALSE, FALSE, 0);
 
     GtkWidget *grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 14);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 16);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 16);
     gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
-    int nscenes = mira_live_scene_count();
     for (int i = 0; i < nscenes; i++) {
         GtkWidget *card = make_live_card(app, i);
         gtk_grid_attach(GTK_GRID(grid), card, i % 2, i / 2, 1, 1);
@@ -1206,29 +1350,37 @@ static GtkWidget *build_home_view(MiraApp *app) {
     gtk_label_set_xalign(GTK_LABEL(qtitle), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(qtitle), "section-title");
     gtk_box_pack_start(GTK_BOX(root), qtitle, FALSE, FALSE, 0);
-    GtkWidget *qflow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *qpanel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(qpanel), "quick-panel");
+    GtkWidget *qflow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
     gtk_box_pack_start(GTK_BOX(qflow), make_quick_button(app, "view-refresh-symbolic", "Re-apply theme", "reapply"), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(qflow), make_quick_button(app, "folder-pictures-symbolic", "Wallpapers folder", "folder"), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(qflow), make_quick_button(app, "preferences-desktop-theme-symbolic", "Reload Mango", "reload"), FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(root), qflow, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(qpanel), qflow, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(root), qpanel, FALSE, FALSE, 0);
 
     GtkWidget *hint = gtk_label_new("Live scenes run in a tiny background process (atlas-bg --live). Applying a static wallpaper stops the live scene automatically.");
     gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(hint), 84);
-    gtk_style_context_add_class(gtk_widget_get_style_context(hint), "muted");
+    gtk_style_context_add_class(gtk_widget_get_style_context(hint), "hint");
     gtk_box_pack_start(GTK_BOX(root), hint, FALSE, FALSE, 0);
 
     return scroll;
 }
 
 static GtkWidget *build_wall_view(MiraApp *app) {
-    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_set_margin_start(outer, 24);
-    gtk_widget_set_margin_end(outer, 24);
-    gtk_widget_set_margin_top(outer, 20);
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 11);
+    gtk_widget_set_margin_start(outer, 28);
+    gtk_widget_set_margin_end(outer, 28);
+    gtk_widget_set_margin_top(outer, 12);
 
-    GtkWidget *headrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *eyebrow = gtk_label_new("STATIC COLLECTION");
+    gtk_label_set_xalign(GTK_LABEL(eyebrow), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(eyebrow), "eyebrow");
+    gtk_box_pack_start(GTK_BOX(outer), eyebrow, FALSE, FALSE, 0);
+
+    GtkWidget *headrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     GtkWidget *title = gtk_label_new("Wallpapers");
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(title), "page-title");
@@ -1236,12 +1388,12 @@ static GtkWidget *build_wall_view(MiraApp *app) {
     char *count_txt = g_strdup_printf("%zu in library", app->walls.count);
     GtkWidget *count = gtk_label_new(count_txt);
     g_free(count_txt);
-    gtk_style_context_add_class(gtk_widget_get_style_context(count), "muted");
-    gtk_widget_set_valign(count, GTK_ALIGN_END);
+    gtk_style_context_add_class(gtk_widget_get_style_context(count), "chip-soft");
+    gtk_widget_set_valign(count, GTK_ALIGN_CENTER);
     gtk_box_pack_start(GTK_BOX(headrow), count, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(outer), headrow, FALSE, FALSE, 0);
 
-    GtkWidget *fbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    GtkWidget *fbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     app->filter_bar = fbar;
     gtk_box_pack_start(GTK_BOX(outer), fbar, FALSE, FALSE, 0);
 
@@ -1255,8 +1407,8 @@ static GtkWidget *build_wall_view(MiraApp *app) {
     gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(flow), TRUE);
     gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(flow), 2);
     gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), 3);
-    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 14);
-    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 14);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 16);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 16);
     gtk_widget_set_valign(flow, GTK_ALIGN_START);
     gtk_widget_set_margin_top(flow, 6);
     gtk_widget_set_margin_bottom(flow, 10);
@@ -1368,21 +1520,28 @@ static void on_destroy(GtkWidget *w, gpointer data) {
 static GtkWidget *build_sidebar(MiraApp *app) {
     GtkWidget *side = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_style_context_add_class(gtk_widget_get_style_context(side), "sidebar");
-    gtk_widget_set_size_request(side, 196, -1);
+    gtk_widget_set_size_request(side, 208, -1);
 
-    GtkWidget *brandbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_margin_start(brandbox, 18);
-    gtk_widget_set_margin_end(brandbox, 18);
-    gtk_widget_set_margin_top(brandbox, 20);
-    gtk_widget_set_margin_bottom(brandbox, 14);
+    GtkWidget *brandbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_margin_start(brandbox, 16);
+    gtk_widget_set_margin_end(brandbox, 16);
+    gtk_widget_set_margin_top(brandbox, 22);
+    gtk_widget_set_margin_bottom(brandbox, 18);
+    GtkWidget *mark = gtk_label_new("M");
+    gtk_style_context_add_class(gtk_widget_get_style_context(mark), "brand-mark");
+    gtk_widget_set_valign(mark, GTK_ALIGN_CENTER);
+    GtkWidget *btext = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_valign(btext, GTK_ALIGN_CENTER);
     GtkWidget *brand = gtk_label_new("Mira");
     gtk_label_set_xalign(GTK_LABEL(brand), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(brand), "brand");
     GtkWidget *bsub = gtk_label_new("ATLAS BACKGROUND");
     gtk_label_set_xalign(GTK_LABEL(bsub), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(bsub), "brand-sub");
-    gtk_box_pack_start(GTK_BOX(brandbox), brand, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(brandbox), bsub, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(btext), brand, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(btext), bsub, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(brandbox), mark, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(brandbox), btext, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(side), brandbox, FALSE, FALSE, 0);
 
     GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -1419,13 +1578,13 @@ static GtkWidget *build_sidebar(MiraApp *app) {
     GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_widget_set_margin_start(foot, 18);
     gtk_widget_set_margin_end(foot, 18);
-    gtk_widget_set_margin_bottom(foot, 16);
+    gtk_widget_set_margin_bottom(foot, 18);
     GtkWidget *ver = gtk_label_new("v" MIRA_VERSION " · constellation node");
     gtk_label_set_xalign(GTK_LABEL(ver), 0.0f);
-    gtk_style_context_add_class(gtk_widget_get_style_context(ver), "muted");
+    gtk_style_context_add_class(gtk_widget_get_style_context(ver), "side-meta");
     GtkWidget *hint = gtk_label_new("Ctrl+F search · Esc close");
     gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
-    gtk_style_context_add_class(gtk_widget_get_style_context(hint), "muted");
+    gtk_style_context_add_class(gtk_widget_get_style_context(hint), "side-meta");
     gtk_box_pack_start(GTK_BOX(foot), ver, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(foot), hint, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(side), foot, FALSE, FALSE, 0);
@@ -1434,10 +1593,11 @@ static GtkWidget *build_sidebar(MiraApp *app) {
 
 static GtkWidget *build_header(MiraApp *app) {
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_widget_set_margin_start(header, 24);
-    gtk_widget_set_margin_end(header, 18);
-    gtk_widget_set_margin_top(header, 16);
-    gtk_widget_set_margin_bottom(header, 10);
+    gtk_style_context_add_class(gtk_widget_get_style_context(header), "topbar");
+    gtk_widget_set_margin_start(header, 28);
+    gtk_widget_set_margin_end(header, 22);
+    gtk_widget_set_margin_top(header, 18);
+    gtk_widget_set_margin_bottom(header, 8);
 
     GtkWidget *theme = gtk_label_new("theme");
     gtk_label_set_ellipsize(GTK_LABEL(theme), PANGO_ELLIPSIZE_END);
@@ -1447,7 +1607,8 @@ static GtkWidget *build_header(MiraApp *app) {
     gtk_box_pack_start(GTK_BOX(header), theme, FALSE, FALSE, 0);
 
     GtkWidget *search = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Search wallpapers…");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Search wallpapers, themes…");
+    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(search), GTK_ENTRY_ICON_PRIMARY, "system-search-symbolic");
     gtk_style_context_add_class(gtk_widget_get_style_context(search), "search");
     gtk_widget_set_hexpand(search, TRUE);
     app->search = search;
@@ -1484,6 +1645,7 @@ int mira_ui_run(const MiraConfig *cfg) {
     app->palette = (MiraPalette){0};
     mira_palette_default(&app->palette);
     app->scheme = app->cfg.live_scheme ? 1 : 0;
+    app->active_scene = -1;
 
     app->active_path = mira_active_wallpaper();
     mira_scan_wallpapers(app->cfg.wallpaper_dir ? app->cfg.wallpaper_dir : "", &app->walls);
@@ -1561,22 +1723,25 @@ int mira_ui_run(const MiraConfig *cfg) {
     refresh_live_markers(app);
     refresh_now_panel(app);
     update_header_theme(app);
-    if (app->active_path) request_thumb(app, app->active_preview, app->active_path);
+    if (app->active_path && !app->live_running) request_thumb(app, app->active_preview, app->active_path);
 
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack), "home");
     gtk_style_context_add_class(gtk_widget_get_style_context(app->live_btn), "active");
+
+    gtk_widget_show_all(app->window);
+    /* GTK only honours stack switches once the stack is realized, so apply the
+       requested start view after show_all. */
     const char *start_view = g_getenv("MIRA_VIEW");
     if (start_view && strcmp(start_view, "wallpapers") == 0) {
         mira_ui_show_view(app, "wallpapers");
+    } else {
+        gtk_stack_set_visible_child_name(GTK_STACK(app->stack), "home");
     }
-
-    gtk_widget_show_all(app->window);
     /* show_all reveals every child, so re-apply hidden badges/status after it. */
     refresh_scheme_buttons(app);
     refresh_active_markers(app);
     refresh_live_markers(app);
     refresh_now_panel(app);
-    if (app->live_running && app->active_preview) gtk_widget_set_visible(app->active_preview, FALSE);
     if (app->view && strcmp(app->view, "wallpapers") == 0) gtk_widget_grab_focus(app->search);
     app_write_status(app);
 
@@ -1591,6 +1756,7 @@ int mira_ui_run(const MiraConfig *cfg) {
         app->thumb_pool = NULL;
     }
     if (app->css) g_object_unref(app->css);
+    app_live_preview_free(app);
     g_ptr_array_free(app->live_cards, TRUE);
     g_ptr_array_free(app->cards, TRUE);
     g_ptr_array_free(app->pills, TRUE);
