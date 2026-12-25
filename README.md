@@ -12,7 +12,7 @@ fully usable without the live engine.
 
 * **Live wallpapers** — four from-scratch ASCII/glyph scenes, colour-matched to the
   active Mango theme:
-  * `tide` — *Moonlit Tide*: a calm ASCII sea under a moon
+  * `tide` — *Glyph Tide*: a drifting two-tone ASCII wave field
   * `aurora` — *Aurora Curtains*: drifting ribbons of glyph light
   * `stars` — *Star Drift*: parallax stars and shooting stars
   * `pulse` — *Ripple Pulse*: slow rings echoing from the center

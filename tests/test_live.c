@@ -508,6 +508,50 @@ static void test_render(void) {
             CHECK(dm[0].x + dm[0].w <= stride && dm[0].y + dm[0].h <= rows * MIRA_CELL_H);
         }
 
+        /* Alternating double buffers must each stay identical to a full render:
+         * dirty cells are compared against the last frame written into that
+         * specific buffer, not merely the previous frame. */
+        {
+            int ac = 37, ar = 19;
+            int astride = ac * MIRA_CELL_W;
+            size_t anpix = (size_t)astride * (size_t)(ar * MIRA_CELL_H);
+            uint32_t *ab[2] = { (uint32_t *)malloc(anpix * sizeof(uint32_t)),
+                                (uint32_t *)malloc(anpix * sizeof(uint32_t)) };
+            uint32_t *afull = (uint32_t *)malloc(anpix * sizeof(uint32_t));
+            MiraCell *snap[2] = { NULL, NULL };
+            MiraGrid ag;
+            MiraLiveState ast;
+            CHECK(ab[0] && ab[1] && afull);
+            CHECK(mira_grid_init(&ag, ac, ar) == 0);
+            if (ab[0] && ab[1] && afull && ag.cur) {
+                size_t ncell = (size_t)ac * (size_t)ar;
+                snap[0] = (MiraCell *)malloc(ncell * sizeof(MiraCell));
+                snap[1] = (MiraCell *)malloc(ncell * sizeof(MiraCell));
+                CHECK(snap[0] && snap[1]);
+                mira_live_init(&ast, scene, 777u);
+                int identical = 1;
+                for (int f = 0; f < 12; f++) {
+                    int idx = f & 1;
+                    mira_live_step(&ast, 0.05);
+                    mira_live_draw(&ast, &ag);
+                    mira_render_prepare(&colors);
+                    MiraDamage adm[64];
+                    if (f < 2 || !snap[idx]) {
+                        mira_render_full(&ag, &colors, ab[idx], astride);
+                    } else {
+                        mira_render_dirty_against(&ag, snap[idx], &colors, ab[idx], astride, adm, 64);
+                    }
+                    if (snap[idx]) memcpy(snap[idx], ag.cur, ncell * sizeof(MiraCell));
+                    mira_render_full(&ag, &colors, afull, astride);
+                    if (memcmp(ab[idx], afull, anpix * sizeof(uint32_t)) != 0) identical = 0;
+                }
+                CHECK(identical);
+            }
+            free(snap[0]); free(snap[1]);
+            free(ab[0]); free(ab[1]); free(afull);
+            mira_grid_free(&ag);
+        }
+
         /* Fullscreen-sized sanity render (227x85) for one frame. */
         if (scene == 0) {
             int fc = 227, fr = 85;
@@ -531,7 +575,7 @@ static void test_render(void) {
                 }
                 (void)nb;
                 CHECK(bad_alpha == 0);
-                CHECK(nonbg > fn / 20);
+                CHECK(nonbg > fn / 50);
             }
             mira_grid_free(&fg);
             free(fbuf);

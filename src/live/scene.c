@@ -9,7 +9,7 @@
 #define MIRA_TAU 6.28318530717958647692
 
 static const MiraSceneInfo mira_scenes[] = {
-    { "tide",   "Moonlit Tide",    "A calm ASCII sea under a moon" },
+    { "tide",   "Glyph Tide",      "Drifting two-tone ASCII waves" },
     { "aurora", "Aurora Curtains", "Drifting ribbons of glyph light" },
     { "stars",  "Star Drift",      "Parallax stars and shooting stars" },
     { "pulse",  "Ripple Pulse",    "Slow rings echoing from the center" }
@@ -205,6 +205,9 @@ typedef struct {
     double *sin_x31, *cos_x31;
     double *sin_x63, *cos_x63;
     double *sin_x15, *cos_x15;
+    double *w_sin_x1, *w_cos_x1, *w_sin_x2, *w_cos_x2;
+    double *w_sin_r1, *w_cos_r1, *w_sin_r2, *w_cos_r2;
+    int w_sw, w_sh, w_c0, w_r0;
     uint32_t *stars;
 } SceneCache;
 
@@ -226,6 +229,10 @@ static void scene_cache_free(SceneCache *sc) {
     free(sc->cos_x63);
     free(sc->sin_x15);
     free(sc->cos_x15);
+    free(sc->w_sin_x1); free(sc->w_cos_x1);
+    free(sc->w_sin_x2); free(sc->w_cos_x2);
+    free(sc->w_sin_r1); free(sc->w_cos_r1);
+    free(sc->w_sin_r2); free(sc->w_cos_r2);
     free(sc->stars);
     memset(sc, 0, sizeof(*sc));
 }
@@ -239,8 +246,9 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
     size_t n = (size_t)cols * (size_t)rows;
     size_t cn = (size_t)cols;
     size_t rn = (size_t)rows;
-    int need_dist = (scene == 0 || scene == 3);
+    int need_dist = (scene == 3);
     int need_stars = (scene == 2);
+    int need_wave = (scene == 0);
 
     sc->hash = (uint32_t *)malloc(n * sizeof(uint32_t));
     sc->xcol = (double *)malloc(cn * sizeof(double));
@@ -260,11 +268,23 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
         size_t sn = 3u * (size_t)MIRA_STAR_TILE_H * (size_t)MIRA_STAR_TILE_W;
         sc->stars = (uint32_t *)malloc(sn * sizeof(uint32_t));
     }
+    if (need_wave) {
+        sc->w_sin_x1 = (double *)malloc(cn * sizeof(double));
+        sc->w_cos_x1 = (double *)malloc(cn * sizeof(double));
+        sc->w_sin_x2 = (double *)malloc(cn * sizeof(double));
+        sc->w_cos_x2 = (double *)malloc(cn * sizeof(double));
+        sc->w_sin_r1 = (double *)malloc(rn * sizeof(double));
+        sc->w_cos_r1 = (double *)malloc(rn * sizeof(double));
+        sc->w_sin_r2 = (double *)malloc(rn * sizeof(double));
+        sc->w_cos_r2 = (double *)malloc(rn * sizeof(double));
+    }
     if (!sc->hash || !sc->xcol || !sc->yrow ||
         !sc->sin_x7 || !sc->cos_x7 || !sc->sin_x20 || !sc->cos_x20 ||
         !sc->sin_x31 || !sc->cos_x31 || !sc->sin_x63 || !sc->cos_x63 ||
         !sc->sin_x15 || !sc->cos_x15 ||
-        (need_dist && !sc->dist) || (need_stars && !sc->stars)) {
+        (need_dist && !sc->dist) || (need_stars && !sc->stars) ||
+        (need_wave && (!sc->w_sin_x1 || !sc->w_cos_x1 || !sc->w_sin_x2 || !sc->w_cos_x2 ||
+                       !sc->w_sin_r1 || !sc->w_cos_r1 || !sc->w_sin_r2 || !sc->w_cos_r2))) {
         scene_cache_free(sc);
         return NULL;
     }
@@ -286,8 +306,6 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
     for (int row = 0; row < rows; row++) {
         sc->yrow[row] = ((double)row + 0.5) / (double)rows;
     }
-    double moon_x = aspect * 0.78;
-    double moon_y = 0.19;
     double pcx = aspect * 0.5;
     double pcy = 0.5;
     for (int row = 0; row < rows; row++) {
@@ -298,10 +316,44 @@ static SceneCache *scene_cache_get(int scene, uint32_t seed, int cols, int rows,
             sc->hash[idx] = hash_u32((uint32_t)col, (uint32_t)row, seed);
             if (need_dist) {
                 double x = sc->xcol[col];
-                double dx = x - (scene == 0 ? moon_x : pcx);
-                double dy = y - (scene == 0 ? moon_y : pcy);
+                double dx = x - pcx;
+                double dy = y - pcy;
                 sc->dist[idx] = sqrt(dx * dx + dy * dy);
             }
+        }
+    }
+    if (need_wave) {
+        int sw = (int)((double)cols * 0.86 + 0.5);
+        if (sw < 1) sw = 1;
+        if (sw > cols) sw = cols;
+        int sh = (int)((double)sw * (double)MIRA_CELL_W / (3.70 * (double)MIRA_CELL_H) + 0.5);
+        if (sh < 1) sh = 1;
+        if (sh > rows) sh = rows;
+        int c0 = (cols - sw) / 2;
+        int r0 = (int)((double)(rows - sh) * 0.65 + 0.5);
+        if (r0 < 0) r0 = 0;
+        if (r0 > rows - sh) r0 = rows - sh;
+        sc->w_sw = sw;
+        sc->w_sh = sh;
+        sc->w_c0 = c0;
+        sc->w_r0 = r0;
+        for (int col = 0; col < sw; col++) {
+            double u = ((double)col + 0.5) / (double)sw;
+            double a1 = MIRA_TAU * 2.4 * u;
+            double a2 = MIRA_TAU * 4.2 * u;
+            sc->w_sin_x1[col] = sin(a1);
+            sc->w_cos_x1[col] = cos(a1);
+            sc->w_sin_x2[col] = sin(a2);
+            sc->w_cos_x2[col] = cos(a2);
+        }
+        for (int row = 0; row < sh; row++) {
+            double v = ((double)row + 0.5) / (double)sh;
+            double p1 = MIRA_TAU * 0.30 * v;
+            double p2 = -MIRA_TAU * 0.55 * v + 1.3;
+            sc->w_sin_r1[row] = sin(p1);
+            sc->w_cos_r1[row] = cos(p1);
+            sc->w_sin_r2[row] = sin(p2);
+            sc->w_cos_r2[row] = cos(p2);
         }
     }
     if (need_stars) {
@@ -335,118 +387,49 @@ static void put_cell(MiraGrid *g, int col, int row, char ch, unsigned char fg) {
 /* ------------------------------------------------------------------ */
 
 static void draw_tide(const MiraLiveState *st, MiraGrid *g, double aspect) {
-    const int cols = g->cols;
-    const int rows = g->rows;
-    const double t = st->t;
-    const double horizon = 0.42;
-    const double moon_x = aspect * 0.78;
-    const double moon_r = 0.11;
-    static const char sky_star_set[] = ".+'`";
+    (void)aspect;
     const SceneCache *sc = &g_scene_cache[0];
-    const uint32_t *hash = sc->hash;
-    const double *dist = sc->dist;
-    const double *xcol = sc->xcol;
-    const double *yrow = sc->yrow;
-    const double *sx31 = sc->sin_x31, *cx31 = sc->cos_x31;
-    const double *sx63 = sc->sin_x63, *cx63 = sc->cos_x63;
-    const double *sx15 = sc->sin_x15, *cx15 = sc->cos_x15;
+    int sw = sc->w_sw, sh = sc->w_sh;
+    if (sw < 1 || sh < 1 || sw > g->cols || sh > g->rows) return;
+    int c0 = sc->w_c0, r0 = sc->w_r0;
+    if (c0 < 0) c0 = 0;
+    if (r0 < 0) r0 = 0;
+    if (c0 + sw > g->cols) sw = g->cols - c0;
+    if (r0 + sh > g->rows) sh = g->rows - r0;
+    static const char wave_ramp[6] = { '.', ':', '-', '=', '+', '#' };
+    unsigned char mid_fg = st->scheme == MIRA_LIVE_SCHEME_MONO ? 8 : 2;
 
-    for (int row = 0; row < rows; row++) {
-        double y = yrow[row];
-        size_t base = (size_t)row * (size_t)cols;
-        if (y < horizon) {
-            for (int col = 0; col < cols; col++) {
-                size_t idx = base + (size_t)col;
-                uint32_t h = hash[idx];
-                double dv = dist[idx];
-                double dith = hash_unit(h);
+    /* Seamless 2 s loop; positive spatial phase + positive time = leftward drift. */
+    double phase = st->t;
+    phase -= 2.0 * fast_floor(phase * 0.5);
+    double wt = MIRA_TAU * phase * 0.5;
+    double cwt0 = cos(wt), swt0 = sin(wt);
+    double cwt1 = cos(2.0 * wt), swt1 = sin(2.0 * wt);
 
-                if (dv <= moon_r) {
-                    if (dv < moon_r * 0.45) put_cell(g, col, row, '@', 15);
-                    else if (dv < moon_r * 0.80) put_cell(g, col, row, '@', 13);
-                    else put_cell(g, col, row, '%', 13);
-                    continue;
-                }
-                if (dv <= moon_r * 1.9) {
-                    double edge = 1.0 - (dv - moon_r) / (moon_r * 0.9);
-                    double phase = (double)((h >> 16) % 628u) * 0.01;
-                    double tw = 0.5 + 0.5 * sin(t * 1.1 + phase);
-                    if (dith < 0.38 * edge * (0.4 + 0.6 * tw)) {
-                        put_cell(g, col, row, dith < 0.12 ? '+' : '.', 2);
-                    }
-                    continue;
-                }
-                if ((h % 1000u) < 7u) {
-                    double phase = (double)((h >> 10) % 628u) * 0.01;
-                    double rate = 0.5 + (double)((h >> 20) % 50u) * 0.01;
-                    double tw = sin(t * rate + phase);
-                    if (tw > -0.25) {
-                        char ch = sky_star_set[(h >> 4) % 4u];
-                        unsigned char fg = tw > 0.55 ? 3 : ((h & 8u) ? 5 : 2);
-                        put_cell(g, col, row, ch, fg);
-                    }
-                }
-            }
-            continue;
-        }
-
-        double depth = (y - horizon) / (1.0 - horizon);
-        if (depth > 1.0) depth = 1.0;
-        double a1 = t * 0.9 + y * 17.0;
-        double a2 = -t * 1.35 + y * 29.0;
-        double a3 = t * 0.55 - y * 8.0;
-        double s1 = sin(a1), c1 = cos(a1);
-        double s2 = sin(a2), c2 = cos(a2);
-        double s3 = sin(a3), c3 = cos(a3);
-        double wob = 0.035 * sin(y * 24.0 - t * 1.7);
-        double halfw = moon_r * (0.62 + 0.16 * sin(t * 1.25 + y * 16.0));
-        double refl_t = t * 2.1 + y * 42.0;
-
-        for (int col = 0; col < cols; col++) {
-            size_t idx = base + (size_t)col;
-            uint32_t h = hash[idx];
-            double dith = hash_unit(h);
-            double x = xcol[col];
-            double wave = (sx31[col] * c1 + cx31[col] * s1)
-                        + 0.6 * (sx63[col] * c2 + cx63[col] * s2)
-                        + 0.4 * (sx15[col] * c3 + cx15[col] * s3);
-
-            /* Shimmering moon reflection below the moon. */
-            double rdx = fabs(x - (moon_x + wob));
-            if (rdx < halfw) {
-                double phase = (double)((h >> 6) % 100u) * 0.07;
-                double shim = sin(refl_t + phase);
-                double p = (1.0 - rdx / halfw) * 0.9 + 0.25;
-                if (shim > -0.15 && dith < p) {
-                    char ch = '-';
-                    if (shim > 0.55) ch = (h & 1u) ? '*' : '~';
-                    else if (shim > 0.10) ch = '=';
-                    unsigned char fg = depth < 0.30 ? 13 : (depth < 0.68 ? 3 : 2);
-                    put_cell(g, col, row, ch, fg);
-                    continue;
-                }
-            }
-
-            /* Sea waves: dense and bright near the horizon, dim and sparse deep. */
-            double density = 0.92 - 0.62 * depth;
-            if (dith > density) {
-                if (depth > 0.5 && dith > density + 0.22 && ((h >> 3) % 100u) < 8u) {
-                    put_cell(g, col, row, '.', 1);
-                }
-                continue;
-            }
-            char ch;
-            if (wave > 1.15) ch = '^';
-            else if (wave > 0.40) ch = '*';
-            else if (wave > -0.25) ch = '~';
-            else if (wave > -0.85) ch = '=';
-            else ch = '-';
-            unsigned char fg;
-            if (depth < 0.10) fg = wave > 1.15 ? 13 : 5;
-            else if (depth < 0.30) fg = wave > 0.70 ? 5 : 6;
-            else if (depth < 0.58) fg = wave > 0.90 ? 5 : 2;
-            else fg = wave > 0.60 ? 2 : 1;
-            put_cell(g, col, row, ch, fg);
+    for (int r = 0; r < sh; r++) {
+        double v = ((double)r + 0.5) / (double)sh;
+        double env = sin(MIRA_TAU * 0.5 * v);
+        env *= env;
+        const double sr1 = sc->w_sin_r1[r], cr1 = sc->w_cos_r1[r];
+        const double sr2 = sc->w_sin_r2[r], cr2 = sc->w_cos_r2[r];
+        size_t base = (size_t)(r0 + r) * (size_t)g->cols + (size_t)c0;
+        for (int c = 0; c < sw; c++) {
+            double sx1 = sc->w_sin_x1[c], cx1 = sc->w_cos_x1[c];
+            double sx2 = sc->w_sin_x2[c], cx2 = sc->w_cos_x2[c];
+            double sa1 = sx1 * cr1 + cx1 * sr1;
+            double ca1 = cx1 * cr1 - sx1 * sr1;
+            double term1 = sa1 * cwt0 + ca1 * swt0;
+            double sa2 = sx2 * cr2 + cx2 * sr2;
+            double ca2 = cx2 * cr2 - sx2 * sr2;
+            double term2 = sa2 * cwt1 + ca2 * swt1;
+            double raw = 0.66 * term1 + 0.34 * term2;
+            double h = env * (0.56 + 0.44 * raw);
+            if (h < 0.14) continue;
+            int tier = h >= 0.87 ? 5 : h >= 0.69 ? 4 : h >= 0.55 ? 3
+                     : h >= 0.41 ? 2 : h >= 0.28 ? 1 : 0;
+            MiraCell *cell = &g->cur[base + (size_t)c];
+            cell->ch = wave_ramp[tier];
+            cell->fg = tier == 5 ? 15 : mid_fg;
         }
     }
 }

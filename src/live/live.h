@@ -38,6 +38,7 @@ typedef struct {
 
 typedef struct {
     int scene;
+    int scheme;         /* MiraLiveScheme; scenes with two tones adapt to mono */
     uint32_t seed;
     uint32_t rng;
     double t;
@@ -93,6 +94,11 @@ void mira_render_prepare(const MiraLiveColors *c);
 void mira_render_full(const MiraGrid *g, const MiraLiveColors *c, uint32_t *dst, int stride);
 int mira_render_dirty(MiraGrid *g, const MiraLiveColors *c, uint32_t *dst, int stride,
                       MiraDamage *out, int max_damage);
+/* Dirty render against an explicit snapshot of the cell grid (e.g. the contents
+ * of one of two alternating buffers). Does not modify g->prev. */
+int mira_render_dirty_against(const MiraGrid *g, const MiraCell *base,
+                              const MiraLiveColors *c, uint32_t *dst, int stride,
+                              MiraDamage *out, int max_damage);
 
 /* Wayland layer-shell background runner (wayland.c).
  * Connects to $WAYLAND_DISPLAY, draws the scene on the background layer,

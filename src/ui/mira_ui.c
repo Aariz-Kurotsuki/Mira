@@ -18,7 +18,7 @@
 #define PREVIEW_ROWS 18
 #define PREVIEW_W (PREVIEW_COLS * MIRA_CELL_W)
 #define PREVIEW_H (PREVIEW_ROWS * MIRA_CELL_H)
-#define PREVIEW_INTERVAL_MS 200
+#define PREVIEW_INTERVAL_MS 250
 #define LIVE_FPS 24
 
 typedef struct {
@@ -744,7 +744,9 @@ static void set_scheme(MiraApp *app, int scheme) {
     mira_render_prepare(&app->live_colors);
     for (guint i = 0; i < app->live_cards->len; i++) {
         LiveCard *c = g_ptr_array_index(app->live_cards, i);
-        if (c && c->have_grid) live_card_render(c);
+        if (!c) continue;
+        c->st.scheme = app->scheme ? MIRA_LIVE_SCHEME_MONO : MIRA_LIVE_SCHEME_AUTO;
+        if (c->have_grid) live_card_render(c);
     }
     if (app->live_running && app->live_scene && app->live_scene[0]) {
         if (app->applying) {
@@ -941,6 +943,7 @@ static GtkWidget *make_live_card(MiraApp *app, int scene) {
         else mira_grid_free(&card->grid);
     }
     mira_live_init(&card->st, scene, (uint32_t)(7 + scene));
+    card->st.scheme = app->scheme ? MIRA_LIVE_SCHEME_MONO : MIRA_LIVE_SCHEME_AUTO;
     for (int i = 0; i < 26; i++) mira_live_step(&card->st, 1.0 / 24.0);
 
     GtkWidget *btn = gtk_button_new();

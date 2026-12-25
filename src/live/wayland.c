@@ -37,6 +37,8 @@ typedef struct App {
     size_t bytes[2];
     int buf_free[2];
     int buf_full[2];
+    MiraCell *buf_prev[2];  /* last cell grid drawn into each buffer */
+    int buf_snap[2];        /* 1 when buf_prev[i] is valid */
     unsigned buffer_serial;
     int last_index;
     int scale;
@@ -260,6 +262,9 @@ static void free_buffers(App *app) {
         app->bytes[i] = 0;
         app->buf_free[i] = 0;
         app->buf_full[i] = 0;
+        free(app->buf_prev[i]);
+        app->buf_prev[i] = NULL;
+        app->buf_snap[i] = 0;
     }
     app->last_index = -1;
 }
@@ -521,20 +526,32 @@ static int render_frame(App *app, double now) {
     mira_render_prepare(&app->colors);
 
     uint32_t *dst = app->pixels[idx];
-    if (app->buf_full[idx]) {
-        mira_render_full(&app->grid, &app->colors, dst, app->pixel_w);
-        mira_grid_sync(&app->grid);
-        damage_buffer(app, 0, 0, app->pixel_w, app->pixel_h);
-        app->buf_full[idx] = 0;
-    } else {
+    size_t ncell = (size_t)app->grid.cols * (size_t)app->grid.rows;
+    if (!app->buf_prev[idx] && ncell > 0) {
+        app->buf_prev[idx] = (MiraCell *)malloc(ncell * sizeof(MiraCell));
+        app->buf_snap[idx] = 0;
+    }
+    MiraCell *snap = app->buf_prev[idx];
+    if (!app->buf_full[idx] && app->buf_snap[idx] && snap) {
+        /* Two buffers alternate: compare against what was last drawn into THIS
+         * buffer, otherwise unchanged cells revert to stale pixels. */
         MiraDamage dm[MIRA_LIVE_DAMAGE_MAX];
-        int nd = mira_render_dirty(&app->grid, &app->colors, dst, app->pixel_w,
-                                   dm, MIRA_LIVE_DAMAGE_MAX);
+        int nd = mira_render_dirty_against(&app->grid, snap, &app->colors, dst, app->pixel_w,
+                                           dm, MIRA_LIVE_DAMAGE_MAX);
         if (nd < 0) nd = 0;
         for (int i = 0; i < nd; i++) {
             damage_buffer(app, dm[i].x, dm[i].y, dm[i].w, dm[i].h);
         }
+    } else {
+        mira_render_full(&app->grid, &app->colors, dst, app->pixel_w);
+        damage_buffer(app, 0, 0, app->pixel_w, app->pixel_h);
+        app->buf_full[idx] = 0;
     }
+    if (snap && ncell > 0) {
+        memcpy(snap, app->grid.cur, ncell * sizeof(MiraCell));
+        app->buf_snap[idx] = 1;
+    }
+    mira_grid_sync(&app->grid);
 
     wl_surface_attach(app->surface, app->buffers[idx], 0, 0);
     wl_surface_set_buffer_scale(app->surface, app->scale);
@@ -776,6 +793,7 @@ int mira_live_wayland_run(int scene, int fps, int scheme) {
     wl_surface_commit(app.surface);
 
     mira_live_init(&app.state, scene, (uint32_t)time(NULL) ^ ((uint32_t)getpid() << 16));
+    app.state.scheme = scheme;
 
     while (app.running) {
         if (g_stop) { clean_exit = 1; break; }

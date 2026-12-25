@@ -138,27 +138,49 @@ static void damage_add(MiraDamage *out, int *count, int max_damage,
         (*count)++;
         return;
     }
-    /* Budget exhausted: extend the last rectangle to cover the leftovers. */
-    MiraDamage *last = &out[max_damage - 1];
-    int x1 = last->x < x ? last->x : x;
-    int y1 = last->y < y ? last->y : y;
-    int x2a = last->x + last->w;
-    int y2a = last->y + last->h;
-    int x2b = x + w;
-    int y2b = y + h;
-    int x2 = x2a > x2b ? x2a : x2b;
-    int y2 = y2a > y2b ? y2a : y2b;
-    if (x2 > limit_w) x2 = limit_w;
-    if (y2 > limit_h) y2 = limit_h;
-    last->x = x1;
-    last->y = y1;
-    last->w = x2 - x1;
-    last->h = y2 - y1;
+    /* Budget exhausted: pair adjacent runs into compact bounding boxes so the
+     * damage list stays small without collapsing into one huge rectangle. */
+    int merged = 0;
+    for (int i = 0; i < max_damage; i += 2) {
+        MiraDamage box = out[i];
+        if (i + 1 < max_damage) {
+            MiraDamage *b = &out[i + 1];
+            int x1 = box.x < b->x ? box.x : b->x;
+            int y1 = box.y < b->y ? box.y : b->y;
+            int x2a = box.x + box.w, y2a = box.y + box.h;
+            int x2b = b->x + b->w, y2b = b->y + b->h;
+            int x2 = x2a > x2b ? x2a : x2b;
+            int y2 = y2a > y2b ? y2a : y2b;
+            if (x2 > limit_w) x2 = limit_w;
+            if (y2 > limit_h) y2 = limit_h;
+            box.x = x1; box.y = y1; box.w = x2 - x1; box.h = y2 - y1;
+        }
+        out[merged++] = box;
+    }
+    *count = merged;
+    if (*count < max_damage) {
+        out[*count].x = x; out[*count].y = y;
+        out[*count].w = w; out[*count].h = h;
+        (*count)++;
+    } else {
+        /* Only possible for max_damage == 1: one box covers everything. */
+        MiraDamage *box = &out[0];
+        int x1 = box->x < x ? box->x : x;
+        int y1 = box->y < y ? box->y : y;
+        int x2a = box->x + box->w, y2a = box->y + box->h;
+        int x2b = x + w, y2b = y + h;
+        int x2 = x2a > x2b ? x2a : x2b;
+        int y2 = y2a > y2b ? y2a : y2b;
+        if (x2 > limit_w) x2 = limit_w;
+        if (y2 > limit_h) y2 = limit_h;
+        box->x = x1; box->y = y1; box->w = x2 - x1; box->h = y2 - y1;
+    }
 }
 
-int mira_render_dirty(MiraGrid *g, const MiraLiveColors *c, uint32_t *dst, int stride,
-                      MiraDamage *out, int max_damage) {
-    if (!g || !g->cur || !g->prev || !c || !dst || !out || max_damage <= 0) return 0;
+int mira_render_dirty_against(const MiraGrid *g, const MiraCell *base,
+                              const MiraLiveColors *c, uint32_t *dst, int stride,
+                              MiraDamage *out, int max_damage) {
+    if (!g || !g->cur || !base || !c || !dst || !out || max_damage <= 0) return 0;
     int cols = g->cols, rows = g->rows;
     if (cols < 1 || rows < 1) return 0;
     int px_w = cols * MIRA_CELL_W;
@@ -169,7 +191,7 @@ int mira_render_dirty(MiraGrid *g, const MiraLiveColors *c, uint32_t *dst, int s
     int count = 0;
     for (int r = 0; r < rows; r++) {
         const MiraCell *cur_row = g->cur + (size_t)r * (size_t)cols;
-        const MiraCell *prev_row = g->prev + (size_t)r * (size_t)cols;
+        const MiraCell *prev_row = base + (size_t)r * (size_t)cols;
         int run_start = -1;
         int run_end = -1;
         for (int col = 0; col <= cols; col++) {
@@ -189,9 +211,15 @@ int mira_render_dirty(MiraGrid *g, const MiraLiveColors *c, uint32_t *dst, int s
             }
         }
     }
-
-    if (cols > 0 && rows > 0) {
-        memcpy(g->prev, g->cur, (size_t)cols * (size_t)rows * sizeof(MiraCell));
-    }
     return count;
+}
+
+int mira_render_dirty(MiraGrid *g, const MiraLiveColors *c, uint32_t *dst, int stride,
+                      MiraDamage *out, int max_damage) {
+    if (!g || !g->cur || !g->prev) return 0;
+    int n = mira_render_dirty_against(g, g->prev, c, dst, stride, out, max_damage);
+    if (g->cols > 0 && g->rows > 0) {
+        memcpy(g->prev, g->cur, (size_t)g->cols * (size_t)g->rows * sizeof(MiraCell));
+    }
+    return n;
 }
