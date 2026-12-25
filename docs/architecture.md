@@ -89,7 +89,14 @@ Mira UI (GTK3) --"Apply live"--> detached: atlas-bg --live --scene <id> --fps 24
 ## Failure behaviour
 
 * No Wayland display or no `wlr-layer-shell`: the live process prints a one-line error and exits; the UI reports it in the status bar
-  and leaves the wallpaper untouched.
+  and leaves the wallpaper untouched. KWin (KDE Plasma) and Mutter (GNOME) do not expose `wlr-layer-shell`, so live scenes cannot run
+  there; Sway, Hyprland and other wlroots compositors are supported. The GTK3 window itself still opens and renders previews on any
+  desktop with GTK3.
+* Static apply backends are limited to `~/.local/bin/theme-wallpaper` and the `swaybg` fallback, so applying a static wallpaper only
+  works on Mango and layer-shell compositors with `swaybg`; KDE Plasma and GNOME have no backend and applying reports an error. No
+  Plasma/GNOME integration is planned.
+* Without Mango (`themes.conf`, `mmsg`, the mango-theme wallpaper pointer), the palette falls back to built-in defaults, `--reload-mango`
+  is unavailable, and the stored theme/path is used only for display; config and state stay on XDG paths.
 * Missing/corrupt `themes.conf`, status JSON, pidfile or config: defaults are used.
 * `SIGINT`/`SIGTERM`/`SIGHUP` and compositor disconnects shut the live process down cleanly and remove only its own pidfile. Without
   GTK3 at build time the UI stub reports the window as unavailable; without `wayland-client` live wallpapers report as unavailable.

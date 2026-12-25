@@ -16,6 +16,43 @@ Colours follow your active Mango theme, and static wallpapers are applied throug
 the same helper the rest of the ATLAS constellation uses, so the theme, palette and
 background stay in sync.
 
+## Platform support and limitations
+
+Mira is built for the ATLAS desktop (MangoWM) and other wlroots-based Wayland
+compositors such as **Sway** and **Hyprland**. **KDE Plasma and GNOME are not
+supported, and support for them is not planned.**
+
+| Capability | MangoWM (ATLAS) | Sway / Hyprland / other wlroots | KDE Plasma (KWin) / GNOME (Mutter) |
+| --- | --- | --- | --- |
+| Mira window: live picker, animated previews, scheme toggle, gallery browsing, search, config | Works | Works | Works (the GTK3 window itself opens and previews scenes) |
+| Live glyph scenes (`--live`, *Apply live*) | Works | Works (compositor must offer `wlr-layer-shell`) | **Does not work** |
+| Apply a static wallpaper (`--apply`, gallery click) | Works via `theme-wallpaper` | Works if `swaybg` is installed (or your own `~/.local/bin/theme-wallpaper`) | **Does not work** |
+| Theme colours from Mango `themes.conf` | Works | Falls back to the built-in default palette | Falls back to built-in default palette |
+| *Theme colours / Black & white* toggle | Works | Works (`mono` always works; `auto` uses the default palette without Mango) | Works in the window; live scenes cannot be shown |
+| `--reload-mango`, Mango active-wallpaper pointer | Works | No-op / unavailable | No-op / unavailable |
+| Stop live (`--stop-live`) | Works | Works for a live process Mira started | Nothing to stop |
+
+Details:
+
+* **What works on Sway / Hyprland / wlroots:** the full window and all seven live
+  scenes, drawn on the Wayland `background` layer through `wlr-layer-shell`
+  (namespace `atlas-bg-live`). Static applying uses `swaybg`; the previews and the
+  live wallpaper use the built-in default palette because Mango's `themes.conf` is
+  absent. Config and state follow XDG paths (`XDG_CONFIG_HOME`, `ATLAS_CACHE_DIR`,
+  `XDG_CACHE_HOME`, else `~/.cache/atlas-bg`), not Mango's cache.
+* **What does not work on KDE Plasma / GNOME:** KWin and Mutter do not implement
+  `wlr-layer-shell`, so `atlas-bg --live` prints *"Wayland compositor does not
+  support wlr-layer-shell"* and exits, leaving your wallpaper untouched. Static
+  applying only knows the Mango `theme-wallpaper` helper and the `swaybg` fallback,
+  so there is no Plasma or GNOME backend: `--apply` exits with an error message and
+  gallery clicks report the failure in the status bar. No Plasma/GNOME live or
+  static integration is planned.
+* **X11:** the GTK3 window runs under X11 or XWayland, but live wallpapers require
+  a Wayland compositor with `wlr-layer-shell`.
+* **Build-time fallbacks:** without GTK3 the window is a stub; without
+  `wayland-client`/`wayland-scanner` the live engine is a stub that reports live
+  wallpapers as unavailable.
+
 ## Screenshots
 
 Full home page (all seven scene cards, their animated previews and the quick actions):
