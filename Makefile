@@ -90,7 +90,9 @@ ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/apps
 
 install: atlas-bg
 	install -Dm755 atlas-bg "$(DESTDIR)$(BINDIR)/atlas-bg"
-	install -Dm644 data/atlas-bg.desktop "$(DESTDIR)$(APPDIR)/atlas-bg.desktop"
+	install -d "$(DESTDIR)$(APPDIR)"
+	sed 's|@BINDIR@|$(BINDIR)|g' data/mira.desktop.in > "$(DESTDIR)$(APPDIR)/mira.desktop"
+	chmod 644 "$(DESTDIR)$(APPDIR)/mira.desktop"
 	install -Dm644 data/atlas-bg.svg "$(DESTDIR)$(ICONDIR)/atlas-bg.svg"
 	@if [ -z "$(DESTDIR)" ]; then \
 	  if command -v update-desktop-database >/dev/null 2>&1; then \
@@ -103,7 +105,7 @@ install: atlas-bg
 
 uninstall:
 	rm -f "$(DESTDIR)$(BINDIR)/atlas-bg" \
-	      "$(DESTDIR)$(APPDIR)/atlas-bg.desktop" \
+	      "$(DESTDIR)$(APPDIR)/mira.desktop" "$(DESTDIR)$(APPDIR)/atlas-bg.desktop" \
 	      "$(DESTDIR)$(ICONDIR)/atlas-bg.svg"
 	@if [ -z "$(DESTDIR)" ]; then \
 	  if command -v update-desktop-database >/dev/null 2>&1; then \

@@ -121,7 +121,7 @@ src/live/wayland.c     wlr-layer-shell background client
 src/ui/mira_ui.c       GTK3 animation picker + gallery
 src/main.c             CLI entry
 tests/                 core and live tests
-data/                  desktop entry + icon
+data/                  mira.desktop.in + icon
 protocol/              vendored wlr-layer-shell and xdg-shell protocol XML
 docs/architecture.md   design notes
 ```
